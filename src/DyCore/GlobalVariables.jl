@@ -317,6 +317,7 @@ Base.@kwdef mutable struct ModelStruct{FT}
   dzTop::FT
   LateralBC::Any
   ZonalMean::Any
+  WaterBudget::Any
   Condensation::Any
   State::String
   InitialProfile::Any
@@ -434,6 +435,7 @@ function ModelStruct{FT}() where FT <:AbstractFloat
   dzTop = 1500.0
   LateralBC = nothing
   ZonalMean = nothing
+  WaterBudget = nothing
   Condensation = nothing
   State = ""
   InitialProfile = ""
@@ -549,6 +551,7 @@ function ModelStruct{FT}() where FT <:AbstractFloat
    dzTop,
    LateralBC,
    ZonalMean,
+   WaterBudget,
    Condensation,
    State,
    InitialProfile,

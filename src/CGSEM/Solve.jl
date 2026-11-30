@@ -103,7 +103,8 @@ end
   end  
 end
 
-@kernel inbounds = true function SchurSolveBKernel!(NumVTr,k,v,@Const(JRhoW),@Const(JRhoThW),fac)
+@kernel inbounds = true function SchurSolveBKernel!(NumVTr,NumV,NumTr,k,v,@Const(JRhoW),@Const(JRhoThW),
+  @Const(JTrW),fac)
   Iz,IC, = @index(Global, NTuple)
   NumG = @uniform @ndrange()[2]
   Nz = @uniform @ndrange()[1]
@@ -123,6 +124,15 @@ end
     k[1,Iz,IC,2] = fac * v[1,Iz,IC,2]
     k[1,Iz,IC,3] = fac * v[1,Iz,IC,3]
     k[1,Iz,IC,5] = fac * v[1,Iz,IC,5]
+    for iT = 1 : NumTr
+      if Iz == 1
+        v[1,Iz,IC,NumV+iT] += JTrW[1,Iz,IC,iT] * k[1,Iz,IC,4]
+      elseif Iz == Nz
+        v[1,Iz,IC,NumV+iT] += JTrW[2,Iz-1,IC,iT] * k[1,Iz-1,IC,4]
+      else
+        v[1,Iz,IC,NumV+iT] += JTrW[1,Iz,IC,iT] * k[1,Iz,IC,4] + JTrW[2,Iz-1,IC,iT] * k[1,Iz-1,IC,4]
+      end
+    end
     for iT = 6 : NumVTr
       k[1,Iz,IC,iT] = fac * v[1,Iz,IC,iT]
     end
@@ -291,7 +301,8 @@ function Solve!(k,v,J,fac,CG::FiniteElements.CGElement,Metric,Global)
   KSchurSolveTriKernel! = SchurSolveTriKernel!(backend,groupTri)
   @views KSchurSolveTriKernel!(Val(Nz-1),k[:,1:Nz-1,:,4],v[:,1:Nz-1,:,4],J.tri,ndrange=ndrangeTri)
   KSchurSolveBKernel! = SchurSolveBKernel!(backend,group)
-  KSchurSolveBKernel!(NumVTr,k,v,J.JRhoW,J.JRhoThW,fac,ndrange=ndrange)
+  KSchurSolveBKernel!(NumVTr,Global.Model.NumV,Global.Model.NumTr,k,v,J.JRhoW,J.JRhoThW,J.JTrW,fac,
+    ndrange=ndrange)
 end
 
 function SchurSolve!(k,v,J,fac,Cache,Global)

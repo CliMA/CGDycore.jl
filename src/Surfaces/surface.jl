@@ -231,7 +231,9 @@ function SurfaceFlux(Phys,Param,ThPos,RhoPos,RhoVPos)
     FRho = LatFlux
     FRhoV = LatFlux
     PrePi=(p / Phys.p0)^(Rm / Cpml)
-    FRhoTh = RhoTh * (SensFlux / T + ((Phys.Rv / Rm) - FT(1) / Rho -
+    # the vapour enters with its enthalpy h_v(T), Cvml dT = Rv T dm; until 2026-11-29 a term
+    # -rho theta / rho per evaporated mass took 12 % of L*E out of the lowest layer
+    FRhoTh = RhoTh * (SensFlux / T + ((Phys.Rv / Rm) -
       log(PrePi)*(Phys.Rv / Rm - Phys.Cpv / Cpml)) *  LatFlux)
     FU[RhoPos] += FRho / dz
     FU[ThPos] += FRhoTh  / dz

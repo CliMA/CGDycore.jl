@@ -85,6 +85,10 @@ function TimeStepper(IntMethod,dt,U,Fcn,Jac,FE,Exchange,Metric,Trans,Phys,Param,
             Statistics.ExtremaPrint(time[1],U,view(Aux,:,:,:,1),Metric,Phys,Global.Model)
           end
         end
+        if Global.Model.WaterBudget !== nothing
+          Statistics.WaterBudgetSample!(Global.Model.WaterBudget,time[1],U,view(Aux,:,:,:,1),
+            Global.SurfaceData.Data,Metric,Phys,Global.Model)
+        end
       end
       percent = i/nIter*100
       if Proc == 1

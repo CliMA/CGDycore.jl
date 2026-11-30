@@ -728,6 +728,11 @@ function parse_commandline()
      arg_type = Float64
      default = 0.0
 
+    "--WaterBudgetHours"
+     help = "Sampling interval [h] of the global water budget from the start (0: off)"
+     arg_type = Float64
+     default = 0.0
+
     "--Flat"
      help = "Output as sphere or cube"
      arg_type = Bool

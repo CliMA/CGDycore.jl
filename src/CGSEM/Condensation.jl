@@ -5,9 +5,11 @@
 # condensate leaves at the temperature of the air, rho theta follows from the moist pressure law.
 # Newton steps until rho_vs(T) - rho_v = (1 - f) * (rho_vs - rho_v) of the start, f = min(1, dtau/TauR):
 # TauR <= dtau is the full adjustment, a larger TauR a relaxation with this time scale.
-# Precip holds the column precipitation rate [kg/m^2/s] of the last step.
+# Precip holds the column precipitation rate [kg/m^2/s] of the last step, PrecipAcc the
+# precipitation [kg/m^2] accumulated since the start (water budget, --WaterBudgetHours).
 struct Condensation{FT,AT1,PT}
   Precip::AT1
+  PrecipAcc::AT1
   Phys::PT
   dtau::FT
   Frac::FT
@@ -15,8 +17,9 @@ end
 
 function Condensation(backend,FT,NumG,Phys,dtau;TauR=0)
   Precip = KernelAbstractions.zeros(backend,FT,NumG)
+  PrecipAcc = KernelAbstractions.zeros(backend,FT,NumG)
   Frac = TauR > dtau ? FT(dtau / TauR) : FT(1)
-  return Condensation{FT,typeof(Precip),typeof(Phys)}(Precip,Phys,FT(dtau),Frac)
+  return Condensation{FT,typeof(Precip),typeof(Phys)}(Precip,PrecipAcc,Phys,FT(dtau),Frac)
 end
 
 # supersaturation a = rho_vs(T) - rho_v, its derivative with respect to the condensed mass and
@@ -44,7 +47,7 @@ end
   return a, dadd, dRhoTh
 end
 
-@kernel inbounds = true function CondensationKernel!(U,Precip,@Const(dz),Phys,ThPos,RhoVPos,RhoCPos,dtau,Frac)
+@kernel inbounds = true function CondensationKernel!(U,Precip,PrecipAcc,@Const(dz),Phys,ThPos,RhoVPos,RhoCPos,dtau,Frac)
   IC, = @index(Global, NTuple)
   NumG = @uniform @ndrange()[1]
 
@@ -83,6 +86,7 @@ end
       end
     end
     Precip[IC] = P / dtau
+    PrecipAcc[IC] += P
   end
 end
 
@@ -91,7 +95,7 @@ function CondensationAdjust!(U,Metric,Global,C::Condensation)
   NumG = size(U,3)
   group = (min(Global.ParallelCom.NumberThreadGPU,NumG),)
   KCondensationKernel! = CondensationKernel!(backend,group)
-  KCondensationKernel!(U,C.Precip,Metric.dz,C.Phys,Global.Model.RhoThPos,Global.Model.RhoVPos,
+  KCondensationKernel!(U,C.Precip,C.PrecipAcc,Metric.dz,C.Phys,Global.Model.RhoThPos,Global.Model.RhoVPos,
     Global.Model.RhoCPos,C.dtau,C.Frac,ndrange=(NumG,))
 end
 CondensationAdjust!(U,Metric,Global,C::Nothing) = nothing

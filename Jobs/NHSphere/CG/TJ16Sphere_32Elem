@@ -21,6 +21,11 @@
 # below 100 % (the large pointwise RH was in the very cold upper levels of the dry start).
 # The explicit relaxation (SimpleMicrophysicsPot, Rain=1) was unstable with RelCloud = 3.3e-3
 # (lambda dt = 2.1 with the latent heat feedback).
+# 2026-11-30, 4 GPUs (6.3 h for 1000 days), adjustment with --CondRelaxTime=300 and the explicit
+# relaxation with --RelCloud=1e-3: water budget (--WaterBudgetHours) closes to 0.01 mm/day,
+# E = P = 1.73-1.75 mm/day (days 500-1000), jets 59-60 m/s at 30 deg and 190 hPa, global-mean T
+# 244 K. The P of 2.4 mm/day of the earlier runs came from sums without the GLL weights in the
+# diagnostics (now Metric.MMass); the transport with the limiter conserves the tracers.
 julia --project Examples/DriverCG.jl \
   --Problem="HeldSuarezMoistSphere" \
   --NumberThreadGPU=256 \

@@ -698,6 +698,10 @@ if parsed_args["ZonalMeanHours"] > 0
   Model.ZonalMean = Statistics.ZonalMeanStruct(Metric,nz,parsed_args["ZonalMeanHours"],
     parsed_args["StartAverageDays"],vtkFileName * "_zonal")
 end
+if parsed_args["WaterBudgetHours"] > 0
+  Model.WaterBudget = Statistics.WaterBudgetStruct(Metric,nz,parsed_args["WaterBudgetHours"],
+    vtkFileName * "_budget.txt")
+end
 Global.Output.OutputType = OutputType
 Global.Output.OutputCompression = OutputCompression
 Global.vtkCache = Outputs.vtkStruct{FTB}(backend,Global.Output.OrdPrint,Global.Output.OrdPrintZ,Trans,CG,Metric,Global)

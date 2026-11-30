@@ -21,8 +21,8 @@ function JacGPU!(U,fac,CG,Metric,Phys,Cache,JCache,Global,Equation::Models.Equat
   end  
 
   KJacAcousticKernel! = JacAcousticKernel!(backend,group)
-  KJacAcousticKernel!(dPresdRhoTh,dPresdRho,JCache.JRhoW,JCache.JWRho,JCache.JWRhoTh,JCache.JRhoThW,U,
-    p,Metric.dz,Phys,ndrange=ndrange)
+  KJacAcousticKernel!(dPresdRhoTh,dPresdRho,JCache.JRhoW,JCache.JWRho,JCache.JWRhoTh,JCache.JRhoThW,
+    JCache.JTrW,U,p,Metric.dz,Phys,Global.Model.NumV,Global.Model.NumTr,ndrange=ndrange)
 
   if Global.Model.VerticalDiffusion || Global.Model.VerticalDiffusionMom
     KJacTransportKernel! = JacTransportKernel!(backend,group)
@@ -40,7 +40,8 @@ function JacGPU!(U,fac,CG,Metric,Phys,Cache,JCache,Global,Equation::Models.Equat
 end
 
 
-@kernel inbounds = true function JacAcousticKernel!(dPresdRhoTh,dPresdRho,JRhoW,JWRho,JWRhoTh,JRhoThW,@Const(U),@Const(p),@Const(dz),Phys)
+@kernel inbounds = true function JacAcousticKernel!(dPresdRhoTh,dPresdRho,JRhoW,JWRho,JWRhoTh,JRhoThW,JTrW,
+  @Const(U),@Const(p),@Const(dz),Phys,NumV,NumTr)
   iz, iC   = @index(Local, NTuple)
   Iz,IC = @index(Global, NTuple)
 
@@ -89,6 +90,14 @@ end
     # Second row lower diagonal
     JRhoThW[1,Iz,IC] = -RhoThF / dzL
     JRhoThW[2,Iz,IC] = RhoThF / dzR
+
+    # JTrW low bidiagonal matrix: the tracers take part in the vertical mass flux of the
+    # implicit solve as rho theta, otherwise q = rho q / rho changes with the implicit rho
+    for iT = 1 : NumTr
+      RhoTrF = (U[1,Iz,IC,NumV+iT] * dzL + U[1,Iz+1,IC,NumV+iT] * dzR) / (dzL + dzR)
+      JTrW[1,Iz,IC,iT] = -RhoTrF / dzL
+      JTrW[2,Iz,IC,iT] = RhoTrF / dzR
+    end
   end
 end
 

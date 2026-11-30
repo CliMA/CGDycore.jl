@@ -198,6 +198,9 @@ function Fcn!(F,U,FE,Metric,Phys,Cache,Exchange,Global,Equation::Models.Equation
   GridForm = Global.Grid.Form
   Curvature = CurvatureCoefficient(FT(Global.Grid.Rad),GridForm,Equation)
   HorLimit = Global.Model.HorLimit
+  # Hyperdiffusion of the tracers only without the limiter; with or without it the transport
+  # conserves the tracer mass with the quadrature weights (Metric.MMass)
+  TrHV = ~HorLimit && NumTr > 0
 
   KoeffCurl = Global.Model.HyperDCurl
   KoeffGrad = Global.Model.HyperDGrad
@@ -274,7 +277,7 @@ function Fcn!(F,U,FE,Metric,Phys,Cache,Exchange,Global,Equation::Models.Equation
     LenTemp1 += 1
     @views CacheTke = Temp1[:,:,:,LenTemp1:LenTemp1]
   end  
-  if ~HorLimit && NumTr > 0
+  if TrHV
     @views CacheTr = Temp1[:,:,:,LenTemp1+1:LenTemp1+NumTr]
     LenTemp1 += NumTr
   end  
@@ -382,7 +385,7 @@ function Fcn!(F,U,FE,Metric,Phys,Cache,Exchange,Global,Equation::Models.Equation
 ####
   Temp1 .= FT(0)
   KHyperViscKernel!(CacheF,U,DS,DW,dXdxI,J,M,Glob,ViscArgs...,ndrange=ndrangeB)
-  if ~HorLimit && NumTr > 0
+  if TrHV
     @views KHyperViscTracerKernel!(CacheTr[:,:,:,:],NumTr,UTr[:,:,:,:],Rho,DS,DW,dXdxI,J,M,Glob,ndrange=ndrangeB)
   end  
   if TkePos > 0
@@ -411,11 +414,11 @@ function Fcn!(F,U,FE,Metric,Phys,Cache,Exchange,Global,Equation::Models.Equation
   end  
   if HorLimit && HorLimitFused
     KStencilBoundKernel!(qB,q,Stencil,NumTr,ndrange=ndrangeL)
-  end  
+  end
   @views Parallels.ExchangeData3DSendGPU(Temp1[:,:,:,1:LenTemp1],Exchange)
 
   KHyperViscKernel!(CacheF,U,DS,DW,dXdxI_I,J_I,M,Glob_I,ViscArgs...,ndrange=ndrangeI)
-  if ~HorLimit && NumTr > 0
+  if TrHV
     @views KHyperViscTracerKernel!(CacheTr[:,:,:,:],NumTr,UTr[:,:,:,:],Rho,DS,DW,dXdxI_I,J_I,M,Glob_I,ndrange=ndrangeI)
   end  
   if TkePos > 0
@@ -441,7 +444,7 @@ function Fcn!(F,U,FE,Metric,Phys,Cache,Exchange,Global,Equation::Models.Equation
 ####
   F .= FT(0)
   KHyperViscKoeffKernel!(F,U,CacheF,DS,DW,dXdxI,J,M,Glob,KoeffCurl,KoeffGrad,KoeffDiv,ViscArgs...,ndrange=ndrangeB)
-  if ~HorLimit && NumTr > 0
+  if TrHV
     @views KHyperViscTracerKoeffKernel!(FTr[:,:,:,:],NumTr,CacheTr[:,:,:,:],Rho,DS,DW,dXdxI,J,M,Glob,
       KoeffDiv,ndrange=ndrangeB)
   end  
@@ -506,7 +509,7 @@ function Fcn!(F,U,FE,Metric,Phys,Cache,Exchange,Global,Equation::Models.Equation
   Parallels.ExchangeData3DSendGPU(F,Exchange)
 
   KHyperViscKoeffKernel!(F,U,CacheF,DS,DW,dXdxI_I,J_I,M,Glob_I,KoeffCurl,KoeffGrad,KoeffDiv,ViscArgs...,ndrange=ndrangeI)
-  if ~HorLimit && NumTr > 0
+  if TrHV
     @views KHyperViscTracerKoeffKernel!(FTr[:,:,:,:],NumTr,CacheTr[:,:,:,:],Rho,DS,DW,dXdxI_I,J_I,M,Glob_I,
       KoeffDiv,ndrange=ndrangeI)
   end  
