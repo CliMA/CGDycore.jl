@@ -71,6 +71,32 @@ function (::DryDG)(Phys)
   return Pressure,dPresdRhoTh,dPresdRho,ExnerPressure
 end
 
+# Moist pressure law of Moist (CGSEM) for DG: pressure and temperature from rho, rho theta,
+# rho q_v and rho q_c; dPresdRhoTh with the dry kappa as in Moist
+struct MoistDG  <: State end
+
+function (::MoistDG)(Phys)
+  @inline function Pressure(Rho,RhoTh,RhoV,RhoC)
+    FT = eltype(RhoTh)
+    RhoD = Rho - RhoV - RhoC
+    Cpml = Phys.Cpd * RhoD + Phys.Cpv * RhoV + Phys.Cpl * RhoC
+    Rm  = Phys.Rd * RhoD + Phys.Rv * RhoV
+    kappaM = Rm / Cpml
+    p = fast_powGPU(Phys.Rd * RhoTh / fast_powGPU(Phys.p0, kappaM), FT(1) / (FT(1) - kappaM))
+    return p, p / Rm
+  end
+  @inline function dPresdRhoTh(RhoTh)
+    FT = eltype(RhoTh)
+    dpdRhoTh = FT(1) / (FT(1) - Phys.kappa) * Phys.Rd * (Phys.Rd * RhoTh / Phys.p0)^(Phys.kappa / (FT(1) - Phys.kappa))
+    return dpdRhoTh
+  end
+  @inline function dPresdRho()
+    dpdRho = eltype(Phys.Rd)(0)
+    return dpdRho
+  end
+  return Pressure,dPresdRhoTh,dPresdRho
+end
+
 function (::Dry)(Phys)
   @inline function Pressure(Thermo,U,wL,wR,z;T=300.0)
     FT = eltype(U)

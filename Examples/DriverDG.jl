@@ -59,6 +59,7 @@ Equation = parsed_args["Equation"]
 Microphysics = parsed_args["Microphysics"]
 Sedimentation = parsed_args["Sedimentation"]
 TypeMicrophysics = parsed_args["TypeMicrophysics"]
+CondRelaxTime = parsed_args["CondRelaxTime"]
 RelCloud = parsed_args["RelCloud"]
 Rain = parsed_args["Rain"]
 #Orography
@@ -87,6 +88,7 @@ Coriolis = parsed_args["Coriolis"]
 CoriolisType = parsed_args["CoriolisType"]
 Buoyancy = parsed_args["Buoyancy"]
 Turbulence = parsed_args["Turbulence"]
+MixingLength = parsed_args["MixingLength"]
 Source = parsed_args["Source"]
 VerticalDiffusion = parsed_args["VerticalDiffusion"]
 JacVerticalDiffusion = parsed_args["JacVerticalDiffusion"]
@@ -95,6 +97,14 @@ VerticalDiffusionMom = parsed_args["VerticalDiffusionMom"]
 SurfaceFlux = parsed_args["SurfaceFlux"]
 SurfaceFluxMom = parsed_args["SurfaceFluxMom"]
 SurfaceScheme = parsed_args["SurfaceScheme"]
+EddyScheme = parsed_args["EddyScheme"] == "" ? (SurfaceScheme == "Bulk" ? "Bulk" : "Simple") :
+  parsed_args["EddyScheme"]
+LandClass = parsed_args["LandClass"]
+z0M = parsed_args["z0M"]
+z0H = parsed_args["z0H"]
+Gustiness = parsed_args["Gustiness"]
+BulkCE = parsed_args["BulkCE"]
+KConst = parsed_args["KConst"]
 # Grid
 nx = parsed_args["nx"]
 ny = parsed_args["ny"]
@@ -108,6 +118,8 @@ LatB = parsed_args["LatB"]
 H = parsed_args["H"]
 Stretch = parsed_args["Stretch"]
 StretchType = parsed_args["StretchType"]
+dzBottom = parsed_args["dzBottom"]
+dzTop = parsed_args["dzTop"]
 Lx = parsed_args["Lx"]
 Ly = parsed_args["Ly"]
 x0 = parsed_args["x0"]
@@ -190,6 +202,13 @@ else
 end
 
 Param = Examples.Parameters(FTB,Problem)
+# DGSEM has the deep-atmosphere geometry (GeoPotentialDeep, CoriolisDeep), the balanced initial
+# state of the moist Held-Suarez case (Ullrich et al. 2014) has to be the deep one as well
+if Problem == "HeldSuarezMoistSphere" && !Param.Deep
+  PT = typeof(Param)
+  Param = PT(; merge(NamedTuple{fieldnames(PT)}(ntuple(i -> getfield(Param,i), fieldcount(PT))),
+    (Deep = true,))...)
+end
 
 KernelAbstractions.synchronize(backend)
 
@@ -274,6 +293,8 @@ Model.Thermo = Thermo
 Model.Curl = Curl
 Model.Stretch = Stretch
 Model.StretchType = StretchType
+Model.dzBottom = dzBottom
+Model.dzTop = dzTop
 Model.State = State
 Model.ModelType = ModelType
 Model.MetricType = FiniteElements.MetricDifferentiation(MetricType,FiniteElements.DoubleDifferentiation())
@@ -332,6 +353,9 @@ end
 #Topography
 if TopoS == "AgnesiHill"
   TopoProfile = Examples.AgnesiHill{FTB}(;aC=aC)()
+elseif TopoS == "AgnesiCartX"
+  # ridge in x as in CGSEM: centre P1, half width P2, height P3
+  TopoProfile = Examples.AgnesiHill{FTB}(;x0C=FTB(P1),aC=FTB(P2),hC=FTB(P3))()
 elseif TopoS == "SchaerHill"
   TopoProfile = Examples.SchaerHill()()
 elseif TopoS == "BaroWaveHill"
@@ -361,6 +385,10 @@ end
 
 # Initial values
 Examples.InitialProfile!(backend,FTB,Model,Problem,Param,Phys,VelForm)
+if Problem == "HeldSuarezMoistSphere"
+  # DGSEM takes Cartesian velocity components from the profile
+  Model.InitialProfile, = Examples.HeldSuarezMoistExample()(Param,Phys;Cartesian=true)
+end
 U = Examples.InitialConditions(backend,FTB,DG,Metric,Phys,Global,Model.InitialProfile,Param)
 
 (pAuxPos > 0 && GPAuxPos > 0) || error("DG needs the pressure and the geopotential in the auxiliary fields, set pAuxPos=1 and GPAuxPos=2")
@@ -382,6 +410,15 @@ if State == "Dry"
 
   Model.dPresdRhoTh = dPresdRhoTh
   Model.dPresdRho = dPresdRho
+elseif State == "Moist"
+  # moist pressure law of CGSEM, the temperature is kept in Aux at TAuxPos = 4
+  (RhoVPos > 0 && ModelType == "Conservative" && NumAux >= 4) ||
+    error("State Moist needs RhoVPos > 0, ModelType Conservative and NumAux >= 4")
+  Model.TAuxPos = 4
+  Pressure, dPresdRhoTh, dPresdRho = Models.MoistDG()(Phys)
+  Model.Pressure = Pressure
+  Model.dPresdRhoTh = dPresdRhoTh
+  Model.dPresdRho = dPresdRho
 elseif State  == "ShallowWater"  
   Model.Pressure = Models.ShallowWaterStateDG()(Phys)
 end
@@ -396,8 +433,15 @@ else
   Model.CoriolisFun = CoriolisFun
 end
 if Forcing
-  Model.Force = Sources.HeldSuarezDryForcing()(Param,Model.RhoPos,Model.uPos,Model.vPos,
-      Model.wPos,Model.RhoThPos,Model.pAuxPos,Examples.VelocityC())  
+  if Problem == "HeldSuarezMoistSphere" && State == "Moist"
+    # moist Held-Suarez of Thatcher and Jablonowski (2016) with the temperature of the moist
+    # pressure law, Rayleigh friction on the tangential Cartesian velocity
+    _, Model.Force = Examples.HeldSuarezMoistExample()(Param,Phys;Friction=!SurfaceFluxMom,
+      TAuxPos=Model.TAuxPos,Cartesian=true)
+  else
+    Model.Force = Sources.HeldSuarezDryForcing()(Param,Model.RhoPos,Model.uPos,Model.vPos,
+      Model.wPos,Model.RhoThPos,Model.pAuxPos,Examples.VelocityC())
+  end
 end  
 
 if Damping
@@ -475,7 +519,7 @@ Global.TimeStepper.SimSeconds = SimSeconds
 Global.TimeStepper.SimTime = SimTime
 Global.TimeStepper.CompensatedSum = CompensatedSum
 
-Parallels.InitExchangeData3D(backend,FTB,(OrdPolyZ+1),nz,NumV,Exchange)
+Parallels.InitExchangeData3D(backend,FTB,(OrdPolyZ+1),nz,NumV+NumTr,Exchange)
 
 
 # Simulation time
@@ -501,6 +545,67 @@ if Proc == 1
 @show nPrint
 end
 dtau = FTB(dtau)
+
+# Surface fluxes and vertical diffusion with the surface functions of CGSEM, data per column of
+# the horizontal nodes 1:NumI, see DGSEM.SurfaceDG!
+if Model.SurfaceFlux || Model.SurfaceFluxMom || Model.VerticalDiffusion || Model.VerticalDiffusionMom
+  Global.SurfaceData = Surfaces.SurfaceData{FTB}(backend,DG.NumI)
+  Global.LandUseData = Surfaces.LandUseData{FTB}(backend,DG.NumI;z0M=z0M,z0H=z0H)
+  @. Global.LandUseData.LandClass = LandClass
+  if Problem == "RotorCart"
+    # free slip upstream of DragX0, linear transition to no slip at DragX1, x of the lowest node
+    XH = Array(Metric.X)
+    GlobH = Array(DG.Glob)
+    DragFacH = ones(FTB,DG.NumI)
+    for IF in axes(GlobH,2), ID in axes(GlobH,1)
+      ind = GlobH[ID,IF]
+      if ind <= DG.NumI
+        DragFacH[ind] = clamp((XH[ID,1,1,1,IF] - Param.DragX0) / (Param.DragX1 - Param.DragX0), 0, 1)
+      end
+    end
+    copyto!(Global.LandUseData.DragFac, DragFacH)
+  end
+  if Problem == "HeldSuarezMoistSphere" || Problem == "BaroWaveMoistSphere" || Problem == "FriersonSphere"
+    Model.SurfaceValues = Surfaces.HeldSuarezMoistSurface()(Phys,Param,Model.uPos,Model.vPos,Model.wPos)
+  else
+    Model.SurfaceValues = Surfaces.DefaultSurface()(Phys,Param,Model.uPos,Model.vPos,Model.wPos)
+  end
+  if SurfaceScheme == "MOST"
+    Model.SurfaceFluxValues = Surfaces.MOSurfaceFlux()(Surfaces.Businger{FTB}(),Phys,Model.RhoPos,Model.uPos,
+      Model.vPos,Model.wPos,Model.RhoThPos,Global.LandUseData.z0M,Global.LandUseData.z0H;
+      Gustiness=FTB(Gustiness))
+  elseif SurfaceScheme == "Bulk"
+    Model.SurfaceFluxValues = Surfaces.BulkSurfaceFlux()(Model.uPos,Model.vPos,Model.wPos;CE=FTB(BulkCE))
+  else
+    error("SurfaceFlux, VerticalDiffusion, SurfaceFluxMom or VerticalDiffusionMom need a SurfaceScheme, choose MOST or Bulk")
+  end
+  if Model.SurfaceFlux
+    Model.SurfaceFluxRhs = RhoVPos > 0 ?
+      Surfaces.SurfaceFlux(Phys,Param,Model.RhoThPos,Model.RhoPos,Model.RhoVPos) :
+      Surfaces.SurfaceFlux(Phys,Param,Model.RhoThPos,Model.RhoPos)
+  end
+  if Turbulence
+    # TKE closure of CGSEM, rho e at TkePos, see DGSEM.TkeDGKernel!
+    (TkePos == Model.NumV + 1 && NumTr >= 1) || error("Turbulence needs the TKE as the first tracer, TkePos = NumV + 1")
+    Model.TurbulenceSource = Models.TKEModel{FTB}(LMax=FTB(MixingLength))
+  end
+  if KConst > 0
+    Model.Eddy = Surfaces.ConstKoefficient()(KConst)
+  elseif EddyScheme == "Bulk"
+    Model.Eddy = Surfaces.BulkKoefficient()(Param,Phys)
+  else
+    Model.Eddy = Surfaces.SimpleKoefficient()(Param,Phys)
+  end
+end
+
+if Microphysics && TypeMicrophysics == "Adjustment"
+  # saturation adjustment after every step, see DGSEM.CondensationAdjust!
+  State == "Moist" || error("TypeMicrophysics Adjustment needs State Moist")
+  Model.Microphysics = false
+  Model.Condensation = CGSEM.Condensation(backend,FTB,DG.NumI,Phys,dtau;TauR=CondRelaxTime)
+elseif Microphysics
+  error("TypeMicrophysics = $TypeMicrophysics is not available for DGSEM, use Adjustment")
+end
 
 if IntMethod == "Rosenbrock" || IntMethod == "RosenbrockSSP" || IntMethod == "RosenbrockAMD"
   MethodInt = Integration.RosenbrockMethod{FTB}(Table)

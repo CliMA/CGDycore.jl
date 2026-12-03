@@ -47,7 +47,8 @@ end
   # ClaudiusClapperon
   # Phys.p0 * (T / Phys.T0)^((Phys.Cpv - Phys.Cpl) / Phys.Rv) *
   #   exp((Phys.L0V / Phys.Rv) *(1.0 / Phys.T0 - 1.0 / T))
-  e_s0 = FT(661.2)
+  # Magnus formula over water, until 2026-11-30 e_s0 = 661.2 Pa (8 % too high)
+  e_s0 = FT(611.2)
   a = FT(17.368)
   b = FT(238.88)
   T_C = T - Phys.T0
@@ -60,7 +61,8 @@ end
   # ClaudiusClapperon
   # Phys.p0 * (T / Phys.T0)^((Phys.Cpv - Phys.Cpl) / Phys.Rv) *
   #   exp((Phys.L0V / Phys.Rv) *(1.0 / Phys.T0 - 1.0 / T))
-  e_s0 = FT(661.2)
+  # Magnus formula over water, until 2026-11-30 e_s0 = 661.2 Pa (8 % too high)
+  e_s0 = FT(611.2)
   a = FT(17.368)
   b = FT(238.88)
   T_C = T - Phys.T0

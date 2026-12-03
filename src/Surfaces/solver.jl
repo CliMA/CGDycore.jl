@@ -40,15 +40,30 @@ end
 
 end
 
+# Roughness lengths over sea of COARE 3.5 (Edson et al. 2013, J. Phys. Oceanogr. 43, 1589-1610):
+# z0M = alpha u*^2 / g + 0.11 nu / u* with the Charnock parameter alpha = 0.0017 U10N - 0.005
+# (constant above U10N = 19 m/s), z0H = z0Q = min(1.6e-4, 5.8e-5 Re_r^-0.72), Re_r = u* z0M / nu
+# (Fairall et al. 2003); until 2026-11-30 z0M = exp((2.7 u* - 14.4) / (u* + 1.39)) and z0H = z0M
+@inline function SeaRoughness(uStar,U10N,Grav)
+  FT = eltype(uStar)
+  Nu = FT(1.5e-5)
+  Alpha = clamp(FT(0.0017) * U10N - FT(0.005), FT(0), FT(0.0017 * 19 - 0.005))
+  z0M = Alpha * uStar^2 / Grav + FT(0.11) * Nu / uStar
+  z0H = min(FT(1.6e-4), FT(5.8e-5) * (uStar * z0M / Nu)^FT(-0.72))
+  return z0M, z0H
+end
+
 @inline function MOSTSeaIteration(uf,z0M,z0H,z,U,theta,thetaS,zeta,uStar,Phys)
   FT = eltype(theta)
   Karm = FT(0.4)
   Pr = FT(uf.Pr)
   U2 = U^2
   Ri_b = max(min(Phys.Grav / thetaS *(theta - thetaS) * z  / U2, FT(0.2)), FT(-10.0))
+  uStar = max(uStar, FT(0.01))
+  z0M = max(z0M, FT(1.0e-5))
   for Iter = 1 : 10
-    z0M = exp((2.7 * uStar - 14.4) / (uStar + 1.39))
-    z0H = z0M
+    U10N = uStar / Karm * log(FT(10) / z0M)
+    z0M, z0H = SeaRoughness(uStar,U10N,Phys.Grav)
     f = Ri_b - Pr * zeta *
       VertProfile(uf, z0H, z, zeta, HeatTransport()) / 
       VertProfile(uf, z0M, z, zeta, MomentumTransport())^2 
@@ -64,7 +79,7 @@ end
     else
       zeta = zetaNew  
     end  
-    uStar = Karm * U / VertProfile(uf, z0M, z, zeta, MomentumTransport())
+    uStar = max(Karm * U / VertProfile(uf, z0M, z, zeta, MomentumTransport()), FT(0.01))
   end  
 
   CM = Karm^2 / (log(z/z0M) - psi(uf, zeta, MomentumTransport()))^2

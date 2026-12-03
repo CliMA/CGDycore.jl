@@ -578,4 +578,5 @@ end
 
 function Solve!(k,v,Jac::JacOneSided,fac,DG::FiniteElements.DGElement,Metric,Global)
   SolveOneSided!(Jac,k,v,DG,Metric,fac)
+  SolveTracer!(k,v,fac,Global.Model)
 end

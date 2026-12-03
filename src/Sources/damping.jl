@@ -122,24 +122,11 @@ end
 
   ND = @uniform @ndrange()[3]
 
-  FLoc = @private eltype(F) (NUMV,)
-  xSLoc = @private eltype(F) (2,)
-
   Iz += IzOffset
   if ID <= ND
-    zPLoc = zP[Iz,ID]
-    xSLoc[1] = xS[1,ID]
-    xSLoc[2] = xS[2,ID]
-    @unroll for iv = 1 : NUMV
-      FLoc[iv] = eltype(F)(0)
-    end
-    # U as view: only the components the damping uses are loaded, only changed ones written
-    Damp(FLoc,view(U,K,Iz,ID,:),xSLoc,zPLoc)
-    @unroll for iv = 1 : NUMV
-      if FLoc[iv] != eltype(F)(0)
-        F[K,Iz,ID,iv] += FLoc[iv]
-      end
-    end
+    # views and a tuple, no private arrays (Metal allocates arrays passed to functions on the
+    # heap); the damping functions add to F
+    Damp(view(F,K,Iz,ID,:),view(U,K,Iz,ID,:),(xS[1,ID],xS[2,ID]),zP[Iz,ID])
   end
 end
 

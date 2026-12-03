@@ -1223,15 +1223,15 @@ function (::HeldSuarezDryExample)(Param,Phys,RhoPos,uPos,vPos,wPos,ThPos,pPos,::
     height_factor = max(FT(0), (Sigma - Param.sigma_b) / (FT(1) - Param.sigma_b))
     sinlat = sin(lat)
     coslat = cos(lat)
-    F[uPos] = -(Param.k_f * height_factor) * U[uPos]
-    F[vPos] = -(Param.k_f * height_factor) * U[vPos]
+    F[uPos] += -(Param.k_f * height_factor) * U[uPos]
+    F[vPos] += -(Param.k_f * height_factor) * U[vPos]
     kT = Param.k_a + (Param.k_s - Param.k_a) * height_factor * coslat * coslat * coslat * coslat
     Teq = (Param.T_equator - Param.DeltaT_y * sinlat * sinlat -
       Param.DeltaTh_z * log(Sigma) * coslat * coslat) * SigmaPowKappa
     Teq = max(Param.T_min, Teq)
     T = p / (U[RhoPos] * Phys.Rd)
     DeltaT =  kT * (T - Teq)
-    F[ThPos]  = - U[ThPos] / T * DeltaT 
+    F[ThPos]  += - U[ThPos] / T * DeltaT 
   end
   return profile,Force
 end
@@ -1311,17 +1311,20 @@ function (::HeldSuarezDryExample)(Param,Phys,RhoPos,uPos,vPos,wPos,ThPos,pPos,::
     T = p / (U[RhoPos] * Phys.Rd)
     DeltaT =  kT * (T - Teq)
     FUC = Grids.VelSphere2Cart(SVector{3}(FuS, FvS, FT(0)),lon,lat)
-    F[uPos] = FUC[1]
-    F[vPos] = FUC[2]
-    F[wPos] = FUC[3]
-    F[ThPos]  = - U[ThPos] / T * DeltaT 
+    F[uPos] += FUC[1]
+    F[vPos] += FUC[2]
+    F[wPos] += FUC[3]
+    F[ThPos]  += - U[ThPos] / T * DeltaT 
   end
   return profile,Force
 end
 
 Base.@kwdef struct HeldSuarezMoistExample <: Example end
 
-function (::HeldSuarezMoistExample)(Param,Phys;Friction=true)
+# TAuxPos: position of the temperature in Aux (CGSEM 2, DGSEM Model.TAuxPos); Cartesian: the
+# velocity has Cartesian components (DGSEM), the profile returns them and the friction acts on
+# the tangential part
+function (::HeldSuarezMoistExample)(Param,Phys;Friction=true,TAuxPos=2,Cartesian=false)
   @inline function profile(x,time)
     FT = eltype(x)
     (lon,lat,R)= Grids.cart2sphere(x[1],x[2],x[3])
@@ -1399,6 +1402,10 @@ function (::HeldSuarezMoistExample)(Param,Phys;Friction=true)
     IE = Thermodynamics.InternalEnergyW(FT(1.0),qV,qC,Temperature,Phys)
     E = IE + FT(0.5) * (uS * uS + vS * vS) + Phys.Grav * Z
 
+    if Cartesian
+      UC = Grids.VelSphere2Cart(SVector{3}(uS, vS, w),lon,lat)
+      return (Rho,UC[1],UC[2],UC[3],Th,E,IE,qV,qC)
+    end
     return (Rho,uS,vS,w,Th,E,IE,qV,qC)
   end
   @inline function Force(F,U,Aux,x)
@@ -1411,16 +1418,27 @@ function (::HeldSuarezMoistExample)(Param,Phys;Friction=true)
     coslat = cos(lat)
     sinlat = sin(lat)
     kF = Friction ? Param.k_f * height_factor : FT(0)
-    F[2] = -kF * U[2]
-    F[3] = -kF * U[3]
+    if Cartesian
+      lon = x[1]
+      n1 = coslat * cos(lon)
+      n2 = coslat * sin(lon)
+      n3 = sinlat
+      nU = n1 * U[2] + n2 * U[3] + n3 * U[4]
+      F[2] += -kF * (U[2] - n1 * nU)
+      F[3] += -kF * (U[3] - n2 * nU)
+      F[4] += -kF * (U[4] - n3 * nU)
+    else
+      F[2] += -kF * U[2]
+      F[3] += -kF * U[3]
+    end
     kT = Param.k_a + (Param.k_s - Param.k_a) * height_factor * coslat * coslat * coslat * coslat
     Teq = (Param.T_equator - Param.DeltaT_y * sinlat * sinlat -
       Param.DeltaTh_z * log(Sigma) * coslat * coslat) * SigmaPowKappa
     Teq = max(Param.T_min, Teq)
     # temperature of the moist pressure law (p / (rho * Rd) would be the virtual temperature)
-    T = Aux[2]
+    T = Aux[TAuxPos]
     DeltaT =  kT * (T - Teq)
-    F[5]  = - U[5] / T * DeltaT 
+    F[5]  += - U[5] / T * DeltaT 
   end
   return profile, Force
 end

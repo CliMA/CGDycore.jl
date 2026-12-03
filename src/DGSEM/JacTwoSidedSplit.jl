@@ -594,4 +594,5 @@ end
 
 function Solve!(k,v,Jac::JacTwoSidedSplit,fac,DG::FiniteElements.DGElement,Metric,Global)
   SolveTwoSidedSplit!(Jac,k,v,DG,Metric,fac)
+  SolveTracer!(k,v,fac,Global.Model)
 end

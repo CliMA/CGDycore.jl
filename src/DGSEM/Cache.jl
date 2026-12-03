@@ -5,6 +5,11 @@ mutable struct CacheAuxStructDG{FT<:AbstractFloat,
                               IT3<:AbstractArray}
   Aux::AT4
   KV::AT3
+  # rows of the block Thomas algorithm of the vertical diffusion
+  bM::AT3
+  Crow::AT3
+  # TKE: derivative of the sinks for the implicit diffusion solve
+  DTke::AT3
   # horizontal interface fluxes without atomics: edge nodes whose element node
   # gets contributions from several edges (corners) write into the slot
   # SlotE[side,I,IE] of FC, the slots of the shared node IndS[i] are
@@ -21,7 +26,7 @@ function CacheAuxStruct(backend,FT,FE::FiniteElements.DGElement,M,nz,Model,Grid)
   Aux = KernelAbstractions.zeros(backend,FT,M,nz,NumG,Model.NumAux)
   KV = KernelAbstractions.zeros(backend,FT,M,nz,NumI)
   SlotECPU, IndSCPU, PtrSCPU = SharedEdgeNodes(Array(FE.GlobE),Array(Grid.EF),Grid.NumFaces,NumG)
-  FC = KernelAbstractions.zeros(backend,FT,M,nz,max(length(IndSCPU) > 0 ? PtrSCPU[end] - 1 : 0,1),Model.NumV)
+  FC = KernelAbstractions.zeros(backend,FT,M,nz,max(length(IndSCPU) > 0 ? PtrSCPU[end] - 1 : 0,1),Model.NumV+Model.NumTr)
   SlotE = KernelAbstractions.zeros(backend,Int,size(SlotECPU))
   copyto!(SlotE,SlotECPU)
   IndS = KernelAbstractions.zeros(backend,Int,length(IndSCPU))
@@ -35,6 +40,9 @@ function CacheAuxStruct(backend,FT,FE::FiniteElements.DGElement,M,nz,Model,Grid)
                         typeof(SlotE)}(
     Aux,
     KV,
+    similar(KV),
+    similar(KV),
+    KernelAbstractions.zeros(backend,FT,M,nz,NumI),
     FC,
     SlotE,
     IndS,
@@ -77,9 +85,9 @@ end
 #                   block tridiagonal system with 4x4 blocks
 #   OneSided      : one-sided interface condensation (arXiv:2610.15775, Sec. 4.2.2),
 #                   block tridiagonal system with 3x3 blocks
-function JacHEVI(backend,FT,M,nz,FE::FiniteElements.DGElement,HEVISolver)
+function JacHEVI(backend,FT,M,nz,FE::FiniteElements.DGElement,HEVISolver,NumTr=0)
   if HEVISolver == "HDG"
-    return JacHDG(backend,FT,M,nz,FE)
+    return JacHDG(backend,FT,M,nz,FE,NumTr)
   elseif HEVISolver == "TwoSidedSplit"
     return JacTwoSidedSplit(backend,FT,M,nz,FE)
   elseif HEVISolver == "OneSided"

@@ -76,7 +76,8 @@ function InitialConditions(backend,FTB,CG::FiniteElements.CGElement,Metric,Excha
     KernelAbstractions.synchronize(backend)
   end  
   if Model.TkePos > 0
-    @views @. U[:,:,:,Model.TkePos] = U[:,:,:,Model.RhoPos] * 1.e-2 
+    eInit = FTB(1.e-2)
+    @views @. U[:,:,:,Model.TkePos] = U[:,:,:,Model.RhoPos] * eInit
   end  
   ToVelocityFrame!(backend,U,CG,Metric,Global,Model.VelocityFrame)
 
@@ -183,19 +184,20 @@ function InitialConditions(backend,FTB,DG::FiniteElements.DGElement,Metric,Phys,
   end
   KernelAbstractions.synchronize(backend)
   if Model.RhoVPos > 0
-    @views RhoV = U[:,:,Model.RhoVPos]
+    @views RhoV = U[:,:,:,Model.RhoVPos]
     KRhoVFunCKernel! = RhoVFunCDGKernel!(backend, group)
     KRhoVFunCKernel!(Profile,RhoV,time,Glob,X,ndrange=ndrange)
     KernelAbstractions.synchronize(backend)
   end  
   if Model.RhoCPos > 0
-    @views RhoC = U[:,:,Model.RhoCPos]
+    @views RhoC = U[:,:,:,Model.RhoCPos]
     KRhoCFunCKernel! = RhoCFunCDGKernel!(backend, group)
     KRhoCFunCKernel!(Profile,RhoC,time,Glob,X,ndrange=ndrange)
     KernelAbstractions.synchronize(backend)
   end  
   if Model.TkePos > 0
-    @views @. U[:,:,:,Model.TkePos] = U[:,:,:,Model.RhoPos] * 1.e-2 
+    eInit = FTB(1.e-2)
+    @views @. U[:,:,:,Model.TkePos] = U[:,:,:,Model.RhoPos] * eInit
   end  
   return U
 end  

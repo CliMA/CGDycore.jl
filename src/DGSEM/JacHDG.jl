@@ -32,6 +32,7 @@ using LinearAlgebra
 
 mutable struct JacHDG{FT<:AbstractFloat,
                          AT3<:AbstractArray,
+                         AT4<:AbstractArray,
                          AT_SA<:AbstractArray,
                          SM<:StaticMatrix}
   CompTri::Bool                        
@@ -57,13 +58,14 @@ mutable struct JacHDG{FT<:AbstractFloat,
   VI::Bool
   FacLoc::AT3            # fac * Surf / J
   InvSurf::AT3           # 1 / Surf
+  Q::AT4                 # tracers: q_i Rm, coefficient of the vertical flux of rho q_i
 
   SA::AT_SA              # LU factors (inverse diagonal convention)
   SchurBand::AT3
   Blk::AT3
 end  
 
-function JacHDG(backend, FT, M, nz, DG) 
+function JacHDG(backend, FT, M, nz, DG, NumTr = 0) 
   CompTri = false
   grav_do = true
   fac = zero(FT)
@@ -90,12 +92,14 @@ function JacHDG(backend, FT, M, nz, DG)
   Cs       = KernelAbstractions.zeros(backend, FT, M, nz, NumI)
   FacLoc   = KernelAbstractions.zeros(backend, FT, M, nz, NumI)
   InvSurf  = KernelAbstractions.zeros(backend, FT, M, nz, NumI)
+  Q        = KernelAbstractions.zeros(backend, FT, M, nz, NumI, NumTr)
 
   SchurBand = KernelAbstractions.zeros(backend, FT, NumI, 3, nz-1)
   Blk       = KernelAbstractions.zeros(backend, FT, NumI, 4, nz)
 
   return JacHDG{FT,
                    typeof(Th),
+                   typeof(Q),
                    typeof(SA),
                    typeof(DWS)}(
     CompTri,
@@ -119,6 +123,7 @@ function JacHDG(backend, FT, M, nz, DG)
     false,
     FacLoc,
     InvSurf,
+    Q,
     SA,
     SchurBand,
     Blk,
@@ -370,7 +375,8 @@ function SolveHDG!(Jac::JacHDG, bout, b, Metric)
   NC = max(div(128, nz), 1)
   KldivVerticalKernel! = ldivHDGVerticalKernel!(backend, (nz, NC))
   KldivVerticalKernel!(Jac.Geo, Jac.Th, Jac.dpdRhoTh, Jac.Rm, Jac.Ps, Jac.Pi, Jac.Cs, Jac.FacLoc, Jac.InvSurf, Jac.SA,
-    Jac.SchurBand, b, bout, Metric.J, Metric.NVV, Jac.DWS, Jac.DWSS, Jac.wB, fac, cS, Val(M), Val(Jac.VI);
+    Jac.SchurBand, Jac.Q, b, bout, Metric.J, Metric.NVV, Jac.DWS, Jac.DWSS, Jac.wB, fac, cS, Val(M), Val(Jac.VI),
+    Val(size(Jac.Q,4));
     ndrange=(nz, ND))
 end
 
@@ -382,9 +388,9 @@ end
 # thread reads its own nodes before writing them, so they are not marked @Const.
 @kernel inbounds = true function ldivHDGVerticalKernel!(
     @Const(Geo), @Const(Th), @Const(dpdRhoTh), @Const(Rm), @Const(Ps), @Const(Pi), @Const(Cs),
-    @Const(FacLoc), @Const(InvSurf), @Const(SA_gpu), @Const(SchurBand),
-    b, bout, @Const(J), @Const(NV), DWS, DWSS, wB, fac, cS, ::Val{M}, ::Val{VI}
-) where {M, VI}
+    @Const(FacLoc), @Const(InvSurf), @Const(SA_gpu), @Const(SchurBand), @Const(Q),
+    b, bout, @Const(J), @Const(NV), DWS, DWSS, wB, fac, cS, ::Val{M}, ::Val{VI}, ::Val{NTR}
+) where {M, VI, NTR}
 
   iz, iC = @index(Local, NTuple)
   _, ID = @index(Global, NTuple)
@@ -549,6 +555,29 @@ end
       bout[i, iz, ID, vPos]   = fac * b[i, iz, ID, vPos] + NV[2,i,iz,ID] * bb
       bout[i, iz, ID, wPos]   = fac * b[i, iz, ID, wPos] + NV[3,i,iz,ID] * bb
     end
+
+    # tracers rho q_i as rho theta with the coefficient Q = q_i Rm instead of theta: face
+    # corrections and the vertical flux divergence of the solved r3, no feedback on r3
+    @unroll for it = 1:NTR
+      iv = ThPos + it
+      rq = MVector{M, FT}(undef)
+      @unroll for i = 1:M
+        rq[i] = b[i, iz, ID, iv] * J[i, iz, ID]
+      end
+      if iz < nz
+        rq[M] -= FT(0.5) * (Q[M, iz, ID, it] + Q[1, iz+1, ID, it]) * invwB * rsLoc[iz, iC]
+      end
+      if iz > 1
+        rq[1] += FT(0.5) * (Q[1, iz, ID, it] + Q[M, iz-1, ID, it]) * invwB * rsLoc[iz-1, iC]
+      end
+      @unroll for i = 1:M
+        sq = rq[i]
+        @unroll for j = 1:M
+          sq -= DWS[i, j] * Q[j, iz, ID, it] * r3[j]
+        end
+        bout[i, iz, ID, iv] = sq * FacLoc[i, iz, ID] * InvSurf[i, iz, ID]
+      end
+    end
   end
 end
 
@@ -559,6 +588,11 @@ function Jac!(U,fac,DG,Metric,Phys,Cache,JCache::JacHDG,Global)
     FillCoeffVI!(JCache.Th,JCache.dpdRhoTh,JCache.Rm,JCache.Ps,JCache.Pi,JCache.Cs,U,Phys,Global.Model.SoundSpeedDG)
   else
     FillThetaAlpha!(JCache.Th,JCache.dpdRhoTh,U,Phys)
+  end
+  NumTr = size(JCache.Q,4)
+  if NumTr > 0
+    NumV = Global.Model.NumV
+    @views @. JCache.Q = U[:,:,1:DG.NumI,NumV+1:NumV+NumTr] / U[:,:,1:DG.NumI,1:1] * JCache.Rm
   end
   FillJacHDG!(JCache,DG,Metric,fac,Phys)
   SchurBoundary!(JCache)

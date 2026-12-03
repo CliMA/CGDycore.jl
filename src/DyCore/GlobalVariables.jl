@@ -257,6 +257,7 @@ Base.@kwdef mutable struct ModelStruct{FT}
   RhoTPos::Int
   RhoVPos::Int
   RhoCPos::Int
+  TAuxPos::Int
   RhoIPos::Int
   RhoRPos::Int
   TkePos::Int
@@ -375,6 +376,7 @@ function ModelStruct{FT}() where FT <:AbstractFloat
   RhoTPos = 0
   RhoVPos = 0
   RhoCPos = 0
+  TAuxPos = 0
   RhoIPos = 0
   RhoRPos = 0
   TkePos = 0
@@ -491,6 +493,7 @@ function ModelStruct{FT}() where FT <:AbstractFloat
    RhoTPos,
    RhoVPos,
    RhoCPos,
+   TAuxPos,
    RhoIPos,
    RhoRPos,
    TkePos,

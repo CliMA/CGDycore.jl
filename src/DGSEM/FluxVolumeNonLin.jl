@@ -131,9 +131,10 @@ end
       # x-direction: partner (Ip,J,K)
       Ip = mod(I - 1 + k, N) + 1
       if 2 * k < N || I <= k
-        S, A = FluxAverH(VL, LoadLoc(VLoc, Val(NV), Ip, J, K),
+        S, A = TracerFlux(FluxAverH(VL, LoadLoc(VLoc, Val(NV), Ip, J, K),
           AuxL, LoadLoc(AuxLoc, Val(NAUX), Ip, J, K),
-          LoadMetric(dXdxILoc, Val(1), I, J, K), LoadMetric(dXdxILoc, Val(1), Ip, J, K), SymAnti())
+          LoadMetric(dXdxILoc, Val(1), I, J, K), LoadMetric(dXdxILoc, Val(1), Ip, J, K), SymAnti()),
+          VL, LoadLoc(VLoc, Val(NV), Ip, J, K), Val(NV))
         @unroll for iv = 1:NV
           FLoc[iv] -= DVTLoc[Ip, I] * (S[iv] + A[iv])
           PartX[Ip, J, K, iv] = -DVTLoc[I, Ip] * (S[iv] - A[iv])
@@ -146,9 +147,10 @@ end
       # y-direction: partner (I,Jp,K)
       Jp = mod(J - 1 + k, N) + 1
       if 2 * k < N || J <= k
-        S, A = FluxAverH(VL, LoadLoc(VLoc, Val(NV), I, Jp, K),
+        S, A = TracerFlux(FluxAverH(VL, LoadLoc(VLoc, Val(NV), I, Jp, K),
           AuxL, LoadLoc(AuxLoc, Val(NAUX), I, Jp, K),
-          LoadMetric(dXdxILoc, Val(2), I, J, K), LoadMetric(dXdxILoc, Val(2), I, Jp, K), SymAnti())
+          LoadMetric(dXdxILoc, Val(2), I, J, K), LoadMetric(dXdxILoc, Val(2), I, Jp, K), SymAnti()),
+          VL, LoadLoc(VLoc, Val(NV), I, Jp, K), Val(NV))
         @unroll for iv = 1:NV
           FLoc[iv] -= DVTLoc[Jp, J] * (S[iv] + A[iv])
           PartY[I, Jp, K, iv] = -DVTLoc[J, Jp] * (S[iv] - A[iv])
@@ -163,9 +165,10 @@ end
       # z-direction: partner (I,J,Kp)
       Kp = mod(K - 1 + k, M) + 1
       if 2 * k < M || K <= k
-        S, A = FluxAverV(VL, LoadLoc(VLoc, Val(NV), I, J, Kp),
+        S, A = TracerFlux(FluxAverV(VL, LoadLoc(VLoc, Val(NV), I, J, Kp),
           AuxL, LoadLoc(AuxLoc, Val(NAUX), I, J, Kp),
-          LoadMetric(dXdxILoc, Val(3), I, J, K), LoadMetric(dXdxILoc, Val(3), I, J, Kp), SymAnti())
+          LoadMetric(dXdxILoc, Val(3), I, J, K), LoadMetric(dXdxILoc, Val(3), I, J, Kp), SymAnti()),
+          VL, LoadLoc(VLoc, Val(NV), I, J, Kp), Val(NV))
         @unroll for iv = 1:NV
           FLoc[iv] -= DVZTLoc[Kp, K] * (S[iv] + A[iv])
           PartZ[I, J, Kp, iv] = -DVZTLoc[K, Kp] * (S[iv] - A[iv])
@@ -268,10 +271,12 @@ end
         if 2 * k < DoF || ID <= k
           VR = LoadLoc(VLoc, Val(NV), Lp, K, iz)
           AuxR = LoadLoc(AuxLoc, Val(NAUX), Lp, K, iz)
-          S1, A1 = FluxAverH(VL, VR, AuxL, AuxR,
-            LoadMetric(dXdxILoc, Val(1), ID, K, iz), LoadMetric(dXdxILoc, Val(1), Lp, K, iz), SymAnti())
-          S2, A2 = FluxAverH(VL, VR, AuxL, AuxR,
-            LoadMetric(dXdxILoc, Val(2), ID, K, iz), LoadMetric(dXdxILoc, Val(2), Lp, K, iz), SymAnti())
+          S1, A1 = TracerFlux(FluxAverH(VL, VR, AuxL, AuxR,
+            LoadMetric(dXdxILoc, Val(1), ID, K, iz), LoadMetric(dXdxILoc, Val(1), Lp, K, iz), SymAnti()),
+            VL, VR, Val(NV))
+          S2, A2 = TracerFlux(FluxAverH(VL, VR, AuxL, AuxR,
+            LoadMetric(dXdxILoc, Val(2), ID, K, iz), LoadMetric(dXdxILoc, Val(2), Lp, K, iz), SymAnti()),
+            VL, VR, Val(NV))
           @unroll for iv = 1:NV
             FLoc[iv] -= Dx1[ID, Lp] * (S1[iv] + A1[iv]) + Dx2[ID, Lp] * (S2[iv] + A2[iv])
             PartH[Lp, K, iz, iv] = -(Dx1[Lp, ID] * (S1[iv] - A1[iv]) + Dx2[Lp, ID] * (S2[iv] - A2[iv]))
@@ -286,9 +291,10 @@ end
         # vertical: partner (ID,Kp)
         Kp = mod(K - 1 + k, M) + 1
         if 2 * k < M || K <= k
-          S, A = FluxAverV(VL, LoadLoc(VLoc, Val(NV), ID, Kp, iz),
+          S, A = TracerFlux(FluxAverV(VL, LoadLoc(VLoc, Val(NV), ID, Kp, iz),
             AuxL, LoadLoc(AuxLoc, Val(NAUX), ID, Kp, iz),
-            LoadMetric(dXdxILoc, Val(3), ID, K, iz), LoadMetric(dXdxILoc, Val(3), ID, Kp, iz), SymAnti())
+            LoadMetric(dXdxILoc, Val(3), ID, K, iz), LoadMetric(dXdxILoc, Val(3), ID, Kp, iz), SymAnti()),
+            VL, LoadLoc(VLoc, Val(NV), ID, Kp, iz), Val(NV))
           @unroll for iv = 1:NV
             FLoc[iv] -= DVZTLoc[Kp, K] * (S[iv] + A[iv])
             PartZ[ID, Kp, iz, iv] = -DVZTLoc[K, Kp] * (S[iv] - A[iv])

@@ -229,6 +229,36 @@ end
   end
 end
 
+@kernel inbounds = true function RhoVFunCDGKernel!(Profile,RhoV,time,@Const(Glob),@Const(X))
+
+  I, K, iz   = @index(Local, NTuple)
+  _,_,Iz,IF = @index(Global, NTuple)
+
+  Nz = @uniform @ndrange()[3]
+
+  if Iz <= Nz
+    ind = Glob[I,IF]
+    xS = SVector{3}(X[I,K,1,Iz,IF], X[I,K,2,Iz,IF], X[I,K,3,Iz,IF])
+    RhoP,_,_,_,_,_,_,QvP = Profile(xS,time)
+    RhoV[K,Iz,ind] = RhoP * QvP
+  end
+end
+
+@kernel inbounds = true function RhoCFunCDGKernel!(Profile,RhoC,time,@Const(Glob),@Const(X))
+
+  I, K, iz   = @index(Local, NTuple)
+  _,_,Iz,IF = @index(Global, NTuple)
+
+  Nz = @uniform @ndrange()[3]
+
+  if Iz <= Nz
+    ind = Glob[I,IF]
+    xS = SVector{3}(X[I,K,1,Iz,IF], X[I,K,2,Iz,IF], X[I,K,3,Iz,IF])
+    RhoP,_,_,_,_,_,_,_,QcP = Profile(xS,time)
+    RhoC[K,Iz,ind] = RhoP * QcP
+  end
+end
+
 @kernel inbounds = true function ThFunCDGKernel!(Profile,RhoTh,time,@Const(Glob),@Const(X))
 
   I, K, iz   = @index(Local, NTuple)
