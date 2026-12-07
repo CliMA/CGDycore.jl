@@ -1,0 +1,313 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb}
+\usepackage{bm}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage[colorlinks=true,linkcolor=blue,citecolor=blue,urlcolor=blue]{hyperref}
+
+\newcommand{\vv}{\bm{v}}
+\newcommand{\dd}{\mathrm{d}}
+\newcommand{\code}[1]{\texttt{#1}}
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+
+\title{Physics of CGDycore.jl\\[0.3em]
+\large Parameterizations shared by CGSEM and DGSEM and the principles of their coupling}
+\author{Summary of the implementation}
+\date{\today}
+
+\begin{document}
+\sloppy
+\maketitle
+
+\begin{abstract}
+The parameterizations of CGDycore.jl (surface layer, eddy diffusivity, TKE
+closure, moist thermodynamics, saturation adjustment, Held--Suarez/TJ16
+forcing) are functions of the modules \code{Surfaces}, \code{Models} and
+\code{Examples}, called per column or per node by both dynamical cores. This
+note describes them in continuous form, together with the rules that the
+coupling to a discretization has to follow. The discretizations are
+described in \code{CGSEMScheme.tex} (continuous Galerkin, Section
+``Vertical diffusion and surface fluxes'') and \code{DGSEMPhysics.tex}
+(discontinuous Galerkin). History and tests of the CGSEM boundary layer are
+in \code{CGSEMTurbulenceSurface.md}.
+\end{abstract}
+
+\tableofcontents
+
+%==============================================================================
+\section{What is shared and what is specific}
+%==============================================================================
+
+\begin{center}
+\begin{tabularx}{\textwidth}{l L L L}
+\toprule
+part & shared (module) & CGSEM & DGSEM \\
+\midrule
+moist pressure law & \code{Models} & pressure kernel & \code{MoistDG} per node \\
+initial state, forcing & \code{Examples} & per node & per node, Cartesian velocity \\
+saturation adjustment & \code{CGSEM.CondensationState} & per node & \code{CondensationDGKernel!} \\
+surface values, exchange coefficients & \code{Surfaces} & lowest layer & mean of the lowest element \\
+eddy diffusivity $K$ & \code{Surfaces} (\code{Model.Eddy}) & layer interfaces & every node \\
+TKE closure & \code{Models.TKEModel} & \code{TkeColumnKernel!} & \code{TkeDGKernel!} \\
+vertical diffusion & -- & finite volume, \code{AreaV} & LDG \\
+surface fluxes & \code{Model.SurfaceFluxRhs} & lowest layer, \code{AreaV} & bottom face, \code{VolSurfV} \\
+implicit treatment & principles of Section~\ref{sec:coupling} & in the Schur solve & AMF after HDG \\
+positivity & -- & limiter of the transport & Zhang--Shu \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+%==============================================================================
+\section{Moist thermodynamics}
+%==============================================================================
+
+The prognostic variables are $\rho$, the momentum, $\rho\theta$ and the
+tracers $\rho q_v$, $\rho q_c$ (\code{RhoVPos}, \code{RhoCPos}) and $\rho e$
+(\code{TkePos}). With \code{--State=Moist} the pressure is
+\begin{align}
+  \rho_d &= \rho - \rho q_v - \rho q_c,\qquad
+  R_m = R_d\rho_d + R_v\rho q_v,\qquad
+  c_{pm} = c_{pd}\rho_d + c_{pv}\rho q_v + c_l\rho q_c,\\
+  \kappa_m &= R_m/c_{pm},\qquad
+  p = \left(\frac{R_d\,\rho\theta}{p_0^{\kappa_m}}\right)^{1/(1-\kappa_m)},\qquad
+  T = p/R_m .
+\end{align}
+The derivative $\partial p/\partial(\rho\theta)$ in the Jacobians uses the
+dry $\kappa$; this only changes the approximate Jacobian of the W-method.
+The virtual potential temperature of the buoyancy terms of the closure is
+$\theta_v = \theta\,(1 + (R_v/R_d - 1)q_v - q_c)$.
+
+\subsection*{Saturation adjustment}
+With \code{--TypeMicrophysics=Adjustment} each node is adjusted at constant
+volume after every step. With the saturation deficit
+$a = \rho q_{vs}(T) - \rho q_v$ and its derivative with respect to the
+condensed mass (\code{CGSEM.CondensationState}), at most five Newton steps
+\begin{gather}
+  d = \max\!\left(\frac{a_T - a}{\partial a/\partial d},\,-C\right),\\
+  \rho \mathrel{-}= d,\quad \rho q_v \mathrel{-}= d,\quad
+  \rho\theta \mathrel{+}= \frac{\partial(\rho\theta)}{\partial d}\,d,\quad
+  C \mathrel{+}= d
+\end{gather}
+drive $a$ to the target $a_T = (1-f)\,a$ with $f = \Delta t/\tau_R$
+(\code{--CondRelaxTime}, $f=1$ for $\tau_R\le\Delta t$). The heating is at
+constant volume, $\dd T = (L - R_vT)/c_{vm}$ per condensed mass, the
+condensate falls out at once. The precipitation is summed with the vertical
+quadrature of the discretization, so that the water budget
+$\dd W/\dd t = E - P$ closes with the quadrature of the tracer mass.
+
+%==============================================================================
+\section{Initial states and forcing}
+%==============================================================================
+
+\begin{itemize}
+\item \code{HeldSuarezMoistSphere}: moist Held--Suarez test of Thatcher and
+  Jablonowski (2016, TJ16): balanced initial state, Newtonian relaxation of
+  $T$, Rayleigh friction below $\sigma_b = 0.7$ (switched off by
+  \code{Friction=false}, in \code{DriverDG} with \code{--SurfaceFluxMom}), sea surface
+  temperature $T_s = \Delta T_s\exp(-\varphi^2/(2\Delta\varphi^2)) + T_{s,\min}$
+  ($\Delta T_s = 29$\,K, $T_{s,\min} = 271$\,K, $\Delta\varphi = 26^\circ$),
+  saturated surface humidity (\code{HeldSuarezMoistSurface}).
+\item \code{HeldSuarezMoistCart}: the same physics in a doubly periodic
+  $f$-plane box ($L_x = L_y = 2\cdot10^7$\,m, $f_0 = 1.03\cdot10^{-4}$\,s$^{-1}$)
+  with the latitude $\varphi(y) = \pi/2 - |\pi y/L_y - \pi/2|$ in the forcing
+  and in the SST (\code{HeldSuarezMoistCartSurface}). The initial
+  atmosphere starts close to the surface: surface air $T = T_s(\varphi) - 1$\,K,
+  lapse rate $6.5$\,K/km down to $210$\,K, isothermal above, hydrostatic,
+  a wind bump at $(L_x/4, L_y/4)$ and the humidity of TJ16. A start far from
+  the SST produced violent initial convection.
+\item \code{ColumnCart} / \code{ColumnThetaCart}: a resting column in a
+  small doubly periodic box, the latter with a Gaussian $\theta$ perturbation
+  (amplitude \code{ThAmp}, height \code{zTh}, width \code{sigmaTh}) and a
+  warm surface (\code{TSurf} $= 305$\,K): diffusion, surface heating and the
+  implicit solvers on uniform and stretched grids.
+\item \code{RotorCart}: mountain-wave rotors after Doyle and Durran (2002),
+  two-layer flow over a Witch of Agnesi ridge, MOST surface layer, TKE,
+  free slip upstream (\code{DragFac}).
+\end{itemize}
+The forcing and the sponge are evaluated per node. Velocities of the
+profiles are spherical components; a discretization with Cartesian velocity
+components must request them in Cartesian form (\code{Cartesian=true}).
+
+%==============================================================================
+\section{Surface layer}
+\label{sec:surface}
+%==============================================================================
+
+\code{Model.SurfaceValues} gives the surface temperature $T_s$ and the
+saturation vapour density $\rho_{vs}$ per column (\code{SurfaceData}).
+\code{Model.SurfaceFluxValues} gives the exchange coefficients from the state
+at the exchange height $z_a$ (wind speed $U_a$ tangential to the surface,
+at least $0.1$\,m/s, optionally with gustiness $u_g$,
+$U_a = (|\vv_t|^2+u_g^2)^{1/2}$):
+\begin{itemize}
+\item \code{--SurfaceScheme=Bulk}: constant coefficients
+  $C_M = C_T = C_H = C_E$ (\code{--BulkCE}) of Reed and Jablonowski (2012).
+\item \code{--SurfaceScheme=MOST}: Monin--Obukhov similarity with the
+  universal functions of Businger et al.\ (1971) (\code{Businger}, $a=4.7$,
+  $\Pr = 0.74$). The bulk Richardson number
+  $Ri_b = g z_a(\theta_a - \theta_s)/(\theta_s U_a^2)$, clipped to
+  $[-10, 0.2]$, is inverted for $\zeta = z_a/L$ by Newton iteration, and
+  \begin{equation}
+    C_M = \frac{\kappa^2}{(\ln(z_a/z_{0m}) - \psi_m)^2},\quad
+    C_T = C_H = \frac{\kappa^2}{\Pr\,(\ln(z_a/z_{0m}) - \psi_m)(\ln(z_a/z_{0h}) - \psi_h)},\quad
+    u_* = \sqrt{C_M}\,U_a ,
+  \end{equation}
+  with $\theta_s = T_s(p_0/p_s)^\kappa$, $p_s = p_a + \rho_a g z_a$. Over sea
+  (\code{--LandClass=2}) $z_0$ follows from $u_*$ (Charnock type, iterated
+  with $\zeta$).
+\end{itemize}
+The upward surface fluxes are
+\begin{equation}
+  F_S^{\rho\vv} = -f_D\,C_M U_a\,(\rho\vv)_t,\qquad
+  F_S^{\rho\theta} \leftarrow -C_T U_a\,(\theta_a - \theta_s),\qquad
+  F_S^{\rho q_v} = -C_H U_a\,(\rho q_{v,a} - \rho_{vs}),
+\end{equation}
+with the drag factor $f_D$ (\code{DragFac}, $0$ for free slip). The flux of
+$\rho\theta$ is computed from the sensible heat flux and includes the
+change of $\theta$ by the evaporated vapour; the mass flux equals the
+vapour flux. \code{Model.SurfaceFluxRhs} returns the fluxes divided by the
+thickness of the exchange layer (historical interface); both cores
+multiply by this thickness again.
+
+%==============================================================================
+\section{Eddy diffusivity and TKE closure}
+\label{sec:tke}
+%==============================================================================
+
+\code{Model.Eddy(U,Surf,p,dz,l)} returns $\rho K$ for a state $U$ at the
+height $z = dz/2$ above the ground:
+\begin{itemize}
+\item \code{ConstKoefficient}: constant $K$ (\code{--KConst}).
+\item \code{BulkKoefficient}: $K = C_T U_a\,z$, decaying with
+  $\exp(-((p_{pbl}-p)/p_{strato})^2)$ above $p_{pbl} = 850$\,hPa (Reed and
+  Jablonowski 2012). A discretization evaluates it with the height of its
+  own point (layer interface in CGSEM, node in DGSEM).
+\item \code{SimpleKoefficient}: as \code{Bulk} with the constant $C_E$.
+\item \code{--Turbulence=true}: the TKE closure below replaces $K$.
+\end{itemize}
+
+\subsection*{TKE closure (\code{Models.TKEModel})}
+One-and-a-half order closure with prognostic $\rho e$ (Mellor--Yamada level
+2.5 constants):
+\begin{align}
+  l &= \frac{\kappa z}{1 + \kappa z/\lambda},\quad
+      l \le c_r\sqrt{e/N^2}\ \text{for}\ N^2>0,\quad l\ge l_{\min},\qquad
+  K = C_m\,l\sqrt e,\qquad \varepsilon = C_\varepsilon\,\frac{e^{3/2}}{l},\\
+  \frac{\partial(\rho e)}{\partial t} &= \ldots + \rho K\,(S^2 - N^2) - \rho\,\varepsilon,
+  \qquad S^2 = \Big|\frac{\partial\vv_t}{\partial z}\Big|^2,\quad
+  N^2 = \frac{g}{\theta_v}\frac{\partial\theta_v}{\partial z},
+\end{align}
+$C_m = 0.554$, $C_\varepsilon = C_m^3$ (the neutral surface layer gives
+$K = \kappa u_* z$ and $e = u_*^2/C_m^2$), $c_r = 0.75$, $\lambda$ =
+\code{--MixingLength}, $e \ge e_{\min} = 10^{-4}$ in the coefficients.
+At the surface the shear production is $u_*^3/(\kappa z_a)$ plus the
+buoyancy flux $g\,(\overline{w'\theta'}/T_a + (R_v/R_d-1)\overline{w'q_v'})$.
+
+\paragraph{Sinks linear in $\rho e$.} The coefficients use
+$e = \max(\rho e/\rho, e_{\min})$, but the sinks must vanish with $\rho e$.
+DGSEM writes the source as
+\begin{equation}
+  \frac{\partial(\rho e)}{\partial t} \mathrel{+}=
+  \rho K\,(S^2 + \max(-N^2,0)) - r\,\rho e,\qquad
+  r = \frac{\varepsilon + K\max(N^2,0)}{e},
+\end{equation}
+production by shear and unstable stratification, destruction by
+dissipation and stable stratification, with $r$ on the diagonal of the
+implicit solve. Evaluating the sinks at the clamped $e_{\min}$ drove whole
+DG elements to $\rho e < 0$ in the stable layer of the rotor case. CGSEM
+still uses $\rho(K(S^2-N^2) - \varepsilon)$ with $\partial\varepsilon/\partial e$
+on the diagonal; the linear form can be taken over unchanged.
+
+%==============================================================================
+\section{Principles of the coupling to a discretization}
+\label{sec:coupling}
+%==============================================================================
+
+Both cores follow the same rules; Sections ``Vertical diffusion and surface
+fluxes'' of \code{CGSEMScheme.tex} and the DG sections of
+\code{DGSEMPhysics.tex} give the discrete forms.
+
+\begin{enumerate}
+\item \textbf{Flux form.} The vertical diffusion of $\phi = U/\rho$,
+  $\partial(\rho\phi)/\partial t = \frac{1}{A}\partial_z(A\,\rho K\,\partial_z\phi)$
+  ($A$ the horizontal area, growing with height on the sphere), is written
+  as fluxes through faces times the face area, added to the right-hand side
+  before the division by the (lumped) mass matrix, like the Riemann fluxes
+  of DG or the vertical transport fluxes of CGSEM. Interior fluxes then
+  telescope and the column integral changes only by the surface flux.
+\item \textbf{Surface flux as a boundary flux.} The surface flux is the
+  flux through the bottom face: transfer velocity ($C\,U_a$, or $u_*$)
+  times the difference to the surface value times the face area, divided by
+  the mass matrix later. It is not spread as a volume source.
+\item \textbf{Implicit only where necessary, inside the Rosenbrock stages.}
+  Vertical diffusion, the surface coupling and the TKE sinks are stiff on
+  thin lowest layers and enter the approximate Jacobian of the W-method;
+  there is no separate (split) diffusion step. Vertical advection stays
+  explicit unless a test shows that it limits the time step.
+\item \textbf{Conservation of the approximate Jacobian.} An approximate
+  Jacobian $\tilde J$ of a conservative operator must keep the mass-weighted
+  vector $\mathbf 1$ as a left eigenvector to the eigenvalue $0$,
+  $\mathbf 1^T M\tilde J = 0$ (apart from real sources such as the surface
+  flux). Then the stage solve does not change the column integrals. If the
+  vertical advection is ever treated implicitly, it is combined with the
+  diffusion into one transport matrix (upwind advection plus diffusion,
+  ASAM).
+\item \textbf{Dependence on $\rho$.} The diffused quantity is
+  $\phi = U/\rho$, so the Jacobian of $L\phi$ with respect to the conserved
+  variables is
+  \begin{equation}
+    J_D\,\delta U = L\,R^{-1}(\delta U - \phi\,\delta\rho),\qquad R = \operatorname{diag}(\rho).
+  \end{equation}
+  The term $-\phi\,\delta\rho$ is as stiff as $L$. Dropping it ($J_D = LR^{-1}$,
+  $\rho$ frozen) makes the W-method unstable on thin cells: in a 1D
+  finite-difference model ($\rho'$, $(\rho\theta)'$, $w$, stretched grid
+  from 10\,m, $K = 10$\,m$^2$/s, SSP-Knoth) the spectral radius of the step
+  is 26 at $\Delta t = 30$\,s and $4\cdot10^4$ at $\Delta t = 300$\,s with
+  $J_D = LR^{-1}$, and below 1 with the full $J_D$, also in the factorized
+  (AMF) form. In the solve with the density component $k_\rho$ already known,
+  \begin{equation}
+    (R - \gamma\Delta t\,L)\,y = k - \phi\,k_\rho,\qquad k \leftarrow R\,y + \phi\,k_\rho .
+  \end{equation}
+  DGSEM uses this form; the CGSEM diffusion Jacobian (\code{JDiff}) still
+  freezes $\rho$.
+\end{enumerate}
+
+%==============================================================================
+\section{Tests}
+%==============================================================================
+
+\begin{itemize}
+\item Column tests (\code{ColumnDiffusion}, \code{ColumnTKE},
+  \code{ColumnThetaCart}): analytic diffusion, neutral log layer, heated
+  surface, uniform and stretched grids, implicit against explicit.
+\item Cartesian box \code{HeldSuarezMoistCart}: the full boundary layer
+  without the sphere, cheap enough for the Mac.
+\item TJ16 aquaplanet on the cubed sphere, the main target.
+\item Rotor case on Cartesian grids with terrain (side project).
+\end{itemize}
+Order of the tests: first uniform vertical grids with all physics, then
+stretched grids (lowest element about 100\,m, lowest node spacing
+20--30\,m in the applications).
+
+%==============================================================================
+\section*{References}
+%==============================================================================
+\begin{itemize}
+\item J.~A.~Businger et al., Flux-profile relationships in the atmospheric
+  surface layer, J.\ Atmos.\ Sci.\ 28, 181--189 (1971).
+\item J.~D.~Doyle, D.~R.~Durran, The dynamics of mountain-wave-induced
+  rotors, J.\ Atmos.\ Sci.\ 59, 186--201 (2002).
+\item G.~L.~Mellor, T.~Yamada, Development of a turbulence closure model
+  for geophysical fluid problems, Rev.\ Geophys.\ 20, 851--875 (1982).
+\item K.~A.~Reed, C.~Jablonowski, Idealized tropical cyclone simulations of
+  intermediate complexity, J.\ Adv.\ Model.\ Earth Syst.\ 4, M04001 (2012).
+\item T.~Thatcher, C.~Jablonowski, A moist aquaplanet variant of the
+  Held--Suarez test, Geosci.\ Model Dev.\ 9, 1263--1292 (2016).
+\end{itemize}
+
+\end{document}

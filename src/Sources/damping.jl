@@ -7,42 +7,56 @@ Base.@kwdef struct DampingW <: DampingValue end
 @inline PosVal(::Val{P}) where {P} = P
 @inline PosVal(P::Integer) = P
 
+# RelaxH [1/s]: optional sponge for the horizontal wind with the same vertical profile
 function (::DampingW)(H,StrideDamp,Relax,uPosV,vPosV,wPosV,
-  ::Union{Examples.VelocityC,Examples.VelocityS},::Grids.CartesianGrid)
+  ::Union{Examples.VelocityC,Examples.VelocityS},::Grids.CartesianGrid;RelaxH=zero(Relax))
+  uPos = PosVal(uPosV)
+  vPos = PosVal(vPosV)
   wPos = PosVal(wPosV)
   @inline function Damping(F,U,xS,z)
     FT = eltype(z)
     if z>=H-StrideDamp
-      Damp = Relax *
-        sin(FT(0.5) * pi * (FT(1) - (H - z)/StrideDamp))^2
-      F[wPos] += -Damp * U[wPos]
+      Prof = sin(FT(0.5) * pi * (FT(1) - (H - z)/StrideDamp))^2
+      F[wPos] += -Relax * Prof * U[wPos]
+      if RelaxH > 0
+        F[uPos] += -RelaxH * Prof * U[uPos]
+        F[vPos] += -RelaxH * Prof * U[vPos]
+      end
     end
   end
   return Damping
 end
 
-function (::DampingW)(H,StrideDamp,Relax,uPosV,vPosV,wPosV,::Examples.VelocityS,::Grids.SphericalGrid)
+function (::DampingW)(H,StrideDamp,Relax,uPosV,vPosV,wPosV,::Examples.VelocityS,::Grids.SphericalGrid;
+  RelaxH=zero(Relax))
+  uPos = PosVal(uPosV)
+  vPos = PosVal(vPosV)
   wPos = PosVal(wPosV)
   @inline function Damping(F,U,xS,z)
     FT = eltype(z)
     if z>=H-StrideDamp
-      Damp = Relax *
-        sin(FT(0.5) * pi * (FT(1) - (H - z)/StrideDamp))^2
-      F[wPos] += -Damp * U[wPos]
+      Prof = sin(FT(0.5) * pi * (FT(1) - (H - z)/StrideDamp))^2
+      F[wPos] += -Relax * Prof * U[wPos]
+      if RelaxH > 0
+        F[uPos] += -RelaxH * Prof * U[uPos]
+        F[vPos] += -RelaxH * Prof * U[vPos]
+      end
     end
   end
   return Damping
 end
 
-function (::DampingW)(H,StrideDamp,Relax,uPosV,vPosV,wPosV,::Examples.VelocityC,::Grids.SphericalGrid)
+function (::DampingW)(H,StrideDamp,Relax,uPosV,vPosV,wPosV,::Examples.VelocityC,::Grids.SphericalGrid;
+  RelaxH=zero(Relax))
   uPos = PosVal(uPosV)
   vPos = PosVal(vPosV)
   wPos = PosVal(wPosV)
   @inline function Damping(F,U,xS,z)
     FT = eltype(F)
     if z>=H-StrideDamp
-      Damp = Relax *
-        sin(FT(0.5) * pi * (FT(1) - (H - z)/StrideDamp))^2
+      Prof = sin(FT(0.5) * pi * (FT(1) - (H - z)/StrideDamp))^2
+      Damp = Relax * Prof
+      DampH = RelaxH * Prof
       lon = xS[1]
       lat = xS[2]
       sinlat = sin(lat)
@@ -62,10 +76,11 @@ function (::DampingW)(H,StrideDamp,Relax,uPosV,vPosV,wPosV,::Examples.VelocityC,
       vC = U[vPos]
       wC = U[wPos]
       wS = rot31 * uC + rot32 * vC + rot33 * wC
-      FwS = -Damp * wS 
-      FuC = rot31 * FwS
-      FvC = rot32 * FwS
-      FwC = rot33 * FwS
+      # radial part with Relax, horizontal part (U - wS*e_r) with RelaxH
+      FwS = -Damp * wS + DampH * wS
+      FuC = rot31 * FwS - DampH * uC
+      FvC = rot32 * FwS - DampH * vC
+      FwC = rot33 * FwS - DampH * wC
       F[uPos] += FuC
       F[vPos] += FvC
       F[wPos] += FwC
@@ -74,43 +89,44 @@ function (::DampingW)(H,StrideDamp,Relax,uPosV,vPosV,wPosV,::Examples.VelocityC,
   return Damping
 end
 
-function Damping!(Damp,F,U,Aux,FE,Metric,NumberThreadGPU)
+# IzStart: lowest level that reaches the damping layer in any column, the levels below are skipped
+function Damping!(Damp,F,U,Aux,FE,Metric,NumberThreadGPU;IzStart=1)
   backend = get_backend(F)
   M = size(F,1)
-  Nz = size(F,2)
+  Nz = size(F,2) - IzStart + 1
   NumG = size(F,3)
   NumV = size(F,4)
   NumGG = min(div(NumberThreadGPU,Nz*M),NumG)
   group = (M,Nz,NumGG)
   ndrange = (M,Nz,NumG)
   KDampKernel! = DampKernel!(backend, group)
-  KDampKernel!(Damp,F,U,Aux,Metric.xS,Metric.zP,Val(NumV);ndrange=ndrange)
+  KDampKernel!(Damp,F,U,Aux,Metric.xS,Metric.zP,Val(NumV),IzStart - 1;ndrange=ndrange)
+end
+
+# lowest level with zP >= H - StrideDamp in any column
+function DampingIzStart(zP,H,StrideDamp)
+  zPH = Array(zP)
+  for Iz in axes(zPH,1)
+    if maximum(view(zPH,Iz,:)) >= H - StrideDamp
+      return Iz
+    end
+  end
+  return size(zPH,1)
 end
 
 @kernel inbounds = true function DampKernel!(Damp,F,@Const(U),@Const(Aux),@Const(xS),@Const(zP),
-  ::Val{NUMV}) where {NUMV}
+  ::Val{NUMV},IzOffset) where {NUMV}
 
   _,_,iD  = @index(Local, NTuple)
   K,Iz,ID = @index(Global, NTuple)
 
   ND = @uniform @ndrange()[3]
 
-  FLoc = @private eltype(F) (NUMV,)
-  ULoc = @private eltype(F) (NUMV,)
-  xSLoc = @private eltype(F) (2,)
-
+  Iz += IzOffset
   if ID <= ND
-    zPLoc = zP[Iz,ID]
-    xSLoc[1] = xS[1,ID]
-    xSLoc[2] = xS[2,ID]
-    @unroll for iv = 1 : NUMV
-      ULoc[iv] = U[K,Iz,ID,iv]
-      FLoc[iv] = eltype(F)(0)
-    end
-    Damp(FLoc,ULoc,xSLoc,zPLoc)
-    @unroll for iv = 1 : NUMV
-      F[K,Iz,ID,iv] += FLoc[iv]
-    end
+    # views and a tuple, no private arrays (Metal allocates arrays passed to functions on the
+    # heap); the damping functions add to F
+    Damp(view(F,K,Iz,ID,:),view(U,K,Iz,ID,:),(xS[1,ID],xS[2,ID]),zP[Iz,ID])
   end
 end
 

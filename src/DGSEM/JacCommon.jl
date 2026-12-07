@@ -191,3 +191,43 @@ function InitGeo!(Jac,Cache,DG,Global)
     Jac.grav_do = false
   end
 end
+
+# The tracers rho q_i (positions NumV+1:NumV+NumTr) are not in the vertical Jacobian, their
+# solution is the right hand side scaled with the factor of the horizontal momentum
+function SolveTracer!(k,v,fac,Model)
+  Model.NumTr == 0 && return
+  @views @. k[:,:,:,Model.NumV+1:Model.NumV+Model.NumTr] = fac * v[:,:,:,Model.NumV+1:Model.NumV+Model.NumTr]
+end
+
+# Vertical solve with tracers: the vertical flux of rho q_i is linearized as q_i times the
+# vertical density flux, with q_i frozen at the state of the Jacobian. The implicit
+# correction of rho q_i is then q_i times the implicit correction of rho,
+#   k_i = fac v_i + q_i (k_rho - fac v_rho),
+# a tracer with constant q stays q rho (as in the vertical Schur solve of CGSEM)
+struct JacTracer{JT,AT4<:AbstractArray}
+  Jac::JT
+  Q::AT4
+end
+
+# the other fields (CompTri, fac, ...) are those of the wrapped Jacobian
+Base.getproperty(J::JacTracer, s::Symbol) =
+  s in (:Jac, :Q) ? getfield(J, s) : getproperty(getfield(J, :Jac), s)
+Base.setproperty!(J::JacTracer, s::Symbol, x) = setproperty!(getfield(J, :Jac), s, x)
+
+function JacTracer(backend,FT,M,nz,DG,Jac,NumTr)
+  return JacTracer(Jac,KernelAbstractions.zeros(backend,FT,M,nz,DG.NumI,NumTr))
+end
+
+function Jac!(U,fac,DG,Metric,Phys,Cache,JCache::JacTracer,Global)
+  Jac!(U,fac,DG,Metric,Phys,Cache,JCache.Jac,Global)
+  NumV = Global.Model.NumV
+  NumTr = Global.Model.NumTr
+  @views @. JCache.Q = U[:,:,1:DG.NumI,NumV+1:NumV+NumTr] / U[:,:,1:DG.NumI,1:1]
+end
+
+function Solve!(k,v,Jac::JacTracer,fac,DG::FiniteElements.DGElement,Metric,Global)
+  Solve!(k,v,Jac.Jac,fac,DG,Metric,Global)
+  NumV = Global.Model.NumV
+  NumTr = Global.Model.NumTr
+  @views @. k[:,:,:,NumV+1:NumV+NumTr] += Jac.Q * (k[:,:,:,1:1] - fac * v[:,:,:,1:1])
+end

@@ -257,6 +257,7 @@ Base.@kwdef mutable struct ModelStruct{FT}
   RhoTPos::Int
   RhoVPos::Int
   RhoCPos::Int
+  TAuxPos::Int
   RhoIPos::Int
   RhoRPos::Int
   TkePos::Int
@@ -281,6 +282,7 @@ Base.@kwdef mutable struct ModelStruct{FT}
   Geos::Bool
   Relax::FT
   StrideDamp::FT
+  DampIzStart::Int
   Coriolis::Bool
   CoriolisType::String
   Buoyancy::Bool
@@ -296,6 +298,7 @@ Base.@kwdef mutable struct ModelStruct{FT}
   HyperDDivW::FT
   Upwind::Bool
   HorLimit::Bool
+  HorLimitType::String
   Microphysics::Bool
   Sedimentation::Bool
   TypeMicrophysics::String
@@ -307,10 +310,18 @@ Base.@kwdef mutable struct ModelStruct{FT}
   VerticalDiffusionMom::Bool
   SurfaceFlux::Bool
   SurfaceFluxMom::Bool
+  SurfaceRobin::Bool
+  TracerOnly::Bool
   Deep::Bool
   Curl::Bool
   Stretch::Bool
   StretchType::String
+  dzBottom::FT
+  dzTop::FT
+  LateralBC::Any
+  ZonalMean::Any
+  WaterBudget::Any
+  Condensation::Any
   State::String
   InitialProfile::Any
   Eddy::Any
@@ -367,6 +378,7 @@ function ModelStruct{FT}() where FT <:AbstractFloat
   RhoTPos = 0
   RhoVPos = 0
   RhoCPos = 0
+  TAuxPos = 0
   RhoIPos = 0
   RhoRPos = 0
   TkePos = 0
@@ -391,6 +403,7 @@ function ModelStruct{FT}() where FT <:AbstractFloat
   Geos = false
   Relax = 0.0
   StrideDamp = 0.0
+  DampIzStart = 1
   Coriolis = false
   CoriolisType = ""
   Buoyancy = true
@@ -406,6 +419,7 @@ function ModelStruct{FT}() where FT <:AbstractFloat
   HyperDDivW = 0.0
   Upwind = false
   HorLimit = false
+  HorLimitType = "Secant"
   Microphysics = false
   Sedimentation = false
   TypeMicrophysics = ""
@@ -417,10 +431,18 @@ function ModelStruct{FT}() where FT <:AbstractFloat
   VerticalDiffusionMom = false
   SurfaceFlux = false
   SurfaceFluxMom = false
+  SurfaceRobin = false
+  TracerOnly = false
   Deep = false
   Curl = true
   Stretch = false
   StretchType = ""
+  dzBottom = 30.0
+  dzTop = 1500.0
+  LateralBC = nothing
+  ZonalMean = nothing
+  WaterBudget = nothing
+  Condensation = nothing
   State = ""
   InitialProfile = ""
   Eddy = ""
@@ -475,6 +497,7 @@ function ModelStruct{FT}() where FT <:AbstractFloat
    RhoTPos,
    RhoVPos,
    RhoCPos,
+   TAuxPos,
    RhoIPos,
    RhoRPos,
    TkePos,
@@ -499,6 +522,7 @@ function ModelStruct{FT}() where FT <:AbstractFloat
    Geos,
    Relax,
    StrideDamp,
+   DampIzStart,
    Coriolis,
    CoriolisType,
    Buoyancy,
@@ -514,6 +538,7 @@ function ModelStruct{FT}() where FT <:AbstractFloat
    HyperDDivW,
    Upwind,
    HorLimit,
+   HorLimitType,
    Microphysics,
    Sedimentation,
    TypeMicrophysics,
@@ -525,10 +550,18 @@ function ModelStruct{FT}() where FT <:AbstractFloat
    VerticalDiffusionMom,
    SurfaceFlux,
    SurfaceFluxMom,
+   SurfaceRobin,
+   TracerOnly,
    Deep,
    Curl,
    Stretch,
    StretchType,
+   dzBottom,
+   dzTop,
+   LateralBC,
+   ZonalMean,
+   WaterBudget,
+   Condensation,
    State,
    InitialProfile,
    Eddy,

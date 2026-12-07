@@ -103,7 +103,8 @@ end
   end  
 end
 
-@kernel inbounds = true function SchurSolveBKernel!(NumVTr,k,v,@Const(JRhoW),@Const(JRhoThW),fac)
+@kernel inbounds = true function SchurSolveBKernel!(NumVTr,NumV,NumTr,k,v,@Const(JRhoW),@Const(JRhoThW),
+  @Const(JTrW),fac)
   Iz,IC, = @index(Global, NTuple)
   NumG = @uniform @ndrange()[2]
   Nz = @uniform @ndrange()[1]
@@ -123,6 +124,15 @@ end
     k[1,Iz,IC,2] = fac * v[1,Iz,IC,2]
     k[1,Iz,IC,3] = fac * v[1,Iz,IC,3]
     k[1,Iz,IC,5] = fac * v[1,Iz,IC,5]
+    for iT = 1 : NumTr
+      if Iz == 1
+        v[1,Iz,IC,NumV+iT] += JTrW[1,Iz,IC,iT] * k[1,Iz,IC,4]
+      elseif Iz == Nz
+        v[1,Iz,IC,NumV+iT] += JTrW[2,Iz-1,IC,iT] * k[1,Iz-1,IC,4]
+      else
+        v[1,Iz,IC,NumV+iT] += JTrW[1,Iz,IC,iT] * k[1,Iz,IC,4] + JTrW[2,Iz-1,IC,iT] * k[1,Iz-1,IC,4]
+      end
+    end
     for iT = 6 : NumVTr
       k[1,Iz,IC,iT] = fac * v[1,Iz,IC,iT]
     end
@@ -149,6 +159,77 @@ end
   end
   if IC <= NumG
     @. @views k[1,:,IC] = kCol[:,IG]
+  end
+end
+
+# Implicit vertical diffusion of the listed variables, one thread per column:
+# (invfac I + D) x = v, v <- invfac x. D is JDiffMom for u and v (plus the surface drag JDrag
+# in the lowest row), JDiff for the density-weighted scalars, plus the TKE sinks JDiss for TKE.
+# The LU factors (sub-diagonal a, c and 1/m) are computed only when the matrix changes, i.e.
+# once for u and v and once for the scalars; each variable then needs only the substitutions.
+@kernel inbounds = true function SchurSolveDiffKernel!(::Val{Nz},NT,v,@Const(JDiff),@Const(JDiffMom),
+  @Const(JDrag),@Const(JDiss),invfac,@Const(ListTracer),TkePos,Drag::Bool,Diss::Bool) where {Nz}
+  IG,   = @index(Local, NTuple)
+  IC, = @index(Global, NTuple)
+
+  TilesDim = @uniform @groupsize()[1]
+  NumG = @uniform @ndrange()[1]
+
+  aCol = @localmem eltype(v) (Nz,TilesDim)
+  cCol = @localmem eltype(v) (Nz,TilesDim)
+  mCol = @localmem eltype(v) (Nz,TilesDim)
+  bCol = @localmem eltype(v) (Nz,TilesDim)
+
+  if IC <= NumG
+    FT = eltype(v)
+    PrevMom = false
+    PrevTke = false
+    for iT = 1 : NT
+      ind = ListTracer[iT]
+      Mom = ind == 2 || ind == 3
+      Tke = ind == TkePos && Diss
+      if iT == 1 || Mom != PrevMom || Tke || PrevTke
+        # LU factors of the matrix of this variable
+        Tri = Mom ? JDiffMom : JDiff
+        d = invfac + Tri[2,1,IC]
+        if Mom && Drag
+          d += JDrag[IC]
+        end
+        if Tke
+          d += JDiss[1,1,IC]
+        end
+        mInv = FT(1) / d
+        mCol[1,IG] = mInv
+        cCol[1,IG] = Nz > 1 ? Tri[1,2,IC] * mInv : FT(0)
+        for i = 2 : Nz
+          a = Tri[3,i-1,IC]
+          d = invfac + Tri[2,i,IC]
+          if Tke
+            d += JDiss[1,i,IC]
+          end
+          mInv = FT(1) / (d - a * cCol[i-1,IG])
+          aCol[i,IG] = a
+          mCol[i,IG] = mInv
+          cCol[i,IG] = i < Nz ? Tri[1,i+1,IC] * mInv : FT(0)
+        end
+      end
+      PrevMom = Mom
+      PrevTke = Tke
+      # forward elimination
+      b = v[1,1,IC,ind] * mCol[1,IG]
+      bCol[1,IG] = b
+      for i = 2 : Nz
+        b = (v[1,i,IC,ind] - aCol[i,IG] * b) * mCol[i,IG]
+        bCol[i,IG] = b
+      end
+      # back substitution
+      x = bCol[Nz,IG]
+      v[1,Nz,IC,ind] = invfac * x
+      for i = Nz - 1 : -1 : 1
+        x = bCol[i,IG] - cCol[i,IG] * x
+        v[1,i,IC,ind] = invfac * x
+      end
+    end
   end
 end
 
@@ -189,9 +270,11 @@ function Solve!(k,v,J,fac,CG::FiniteElements.CGElement,Metric,Global)
   NumG = size(k,3)
   NumVTr = size(k,4)
 
-  group = (Nz,10)
+  # columns per block: at most 1024 threads
+  NGC = max(1, min(10, 1024 ÷ Nz))
+  group = (Nz,NGC)
   ndrange = (Nz,NumG)
-  groupTriDiag = (Nz-1,10)
+  groupTriDiag = (Nz-1,NGC)
   ndrangeTriDiag = (Nz-1,NumG)
   # the column solve keeps 5 Nz values per column in shared memory (48 kB per block)
   TilesTri = max(1, min(Global.ParallelCom.NumberThreadTriGPU, 49152 ÷ (5 * Nz * sizeof(eltype(v)))))
@@ -201,9 +284,11 @@ function Solve!(k,v,J,fac,CG::FiniteElements.CGElement,Metric,Global)
   NTDiff = length(J.ListTracer)
 
   if Global.Model.JacVerticalDiffusion
-    KSchurSolveTriDiffKernel! = SchurSolveTriDiffKernel!(backend,groupTri)
-    @views KSchurSolveTriDiffKernel!(Val(Nz),NTDiff,v,J.JDiff,J.SN,J.C,invfac,
-      J.ListTracer,ndrange=ndrangeTri)
+    TilesDiff = max(1, min(Global.ParallelCom.NumberThreadTriGPU, 49152 ÷ (4 * Nz * sizeof(eltype(v)))))
+    KSchurSolveDiffKernel! = SchurSolveDiffKernel!(backend,TilesDiff)
+    KSchurSolveDiffKernel!(Val(Nz),NTDiff,v,J.JDiff,J.JDiffMom,J.JDrag,J.JDiss,invfac,
+      J.ListTracer,Global.Model.TkePos,Global.Model.SurfaceFluxMom,Global.Model.Turbulence,
+      ndrange=NumG)
   end
 
   if J.CompTri
@@ -216,7 +301,8 @@ function Solve!(k,v,J,fac,CG::FiniteElements.CGElement,Metric,Global)
   KSchurSolveTriKernel! = SchurSolveTriKernel!(backend,groupTri)
   @views KSchurSolveTriKernel!(Val(Nz-1),k[:,1:Nz-1,:,4],v[:,1:Nz-1,:,4],J.tri,ndrange=ndrangeTri)
   KSchurSolveBKernel! = SchurSolveBKernel!(backend,group)
-  KSchurSolveBKernel!(NumVTr,k,v,J.JRhoW,J.JRhoThW,fac,ndrange=ndrange)
+  KSchurSolveBKernel!(NumVTr,Global.Model.NumV,Global.Model.NumTr,k,v,J.JRhoW,J.JRhoThW,J.JTrW,fac,
+    ndrange=ndrange)
 end
 
 function SchurSolve!(k,v,J,fac,Cache,Global)

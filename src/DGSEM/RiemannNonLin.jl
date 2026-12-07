@@ -59,6 +59,16 @@ function RiemannNonLinV(RiemannSolver,F,U,Aux,DG,Metric,Grid,NumberThreadGPU,NUM
     Metric.VolSurfV,Val(NUMV),Val(NAUX);ndrange=ndrange)
 end  
 
+# Interface flux of the tracers rho q_i (positions 6:NV) after the Riemann solver for the
+# dynamic variables: density flux times the upwind q_i, as rho theta in RiemannLMARS
+@inline function RiemannTracer!(FL,FR,VL,VR,::Val{NV}) where {NV}
+  @unroll for iv = 6 : NV
+    q = ifelse(FL[1] > 0, VL[iv] / VL[1], VR[iv] / VR[1])
+    FL[iv] = FL[1] * q
+    FR[iv] = FR[1] * q
+  end
+end
+
 @kernel inbounds = true function RiemannNonLinV3Kernel!(RiemannSolver!,F,@Const(U),
   @Const(Aux),@Const(NV),@Const(VolSurfV),
   ::Val{NUMV}, ::Val{NAUX}) where {NUMV, NAUX}
@@ -96,6 +106,7 @@ end
       VLL[3] -= n2 * t
       VLL[4] -= n3 * t
       RiemannSolver!(FLoc,FRLoc,VLL,VRR,AuxL,AuxR,n1,n2,n3)
+      RiemannTracer!(FLoc,FRLoc,VLL,VRR,Val(NUMV))
       Surf = VolSurfV[Iz,ind]  
       @unroll for iv = 1 : NUMV  
         F[1,Iz,ind,iv] += FRLoc[iv] * Surf
@@ -116,6 +127,7 @@ end
       VRR[3] -= n2 * t
       VRR[4] -= n3 * t
       RiemannSolver!(FLoc,FRLoc,VLL,VRR,AuxL,AuxR,n1,n2,n3)
+      RiemannTracer!(FLoc,FRLoc,VLL,VRR,Val(NUMV))
       Surf = VolSurfV[Iz,ind]   
       @unroll for iv = 1 : NUMV  
         F[end,Iz-1,ind,iv] -= FLoc[iv] * Surf
@@ -130,6 +142,7 @@ end
         VRR[iv] = U[1,Iz,ind,iv]
       end  
       RiemannSolver!(FLoc,FRLoc,VLL,VRR,AuxL,AuxR,n1,n2,n3)
+      RiemannTracer!(FLoc,FRLoc,VLL,VRR,Val(NUMV))
       Surf = VolSurfV[Iz,ind]  
       @unroll for iv = 1 : NUMV  
         F[end,Iz-1,ind,iv] -= FLoc[iv] * Surf
@@ -210,6 +223,7 @@ end
       UR[wPos] -= n3 * t  
     end  
     RiemannSolver!(FLoc,FRLoc,UL,UR,AuxL,AuxR,n1,n2,n3)
+    RiemannTracer!(FLoc,FRLoc,UL,UR,Val(NUMV))
     Surf = VolSurfH[K,Iz,I,IE] / w[I]  
     if 0 < iFL <= NF
       slot = SlotE[1,I,IE]

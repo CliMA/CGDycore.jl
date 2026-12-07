@@ -780,6 +780,8 @@ end
 
   for iT = NumV + 1 : NumV + NumTr
 #   Second tracer  
+#   all threads have finished reading cCol of the previous variable before it is overwritten
+    @synchronize
     ID = I + (J - 1) * N  
     ind = Glob[ID,IF]
     if Iz <= Nz
@@ -910,6 +912,8 @@ end
 
   for iT = NumV + 1 : NumV + NumTr
 #   Second tracer  
+#   all threads have finished reading cCol of the previous variable before it is overwritten
+    @synchronize
     ID = I + (J - 1) * N  
     ind = Glob[ID,IF]
     if Iz <= Nz
@@ -1290,8 +1294,11 @@ end
   end
 end
 
+# vertical diffusion in flux form: the flux rho K dq/dz at the interface Iz+1/2 times its
+# assembled area AreaV[Iz+1], divided by the assembled mass of the layers (M[:,:,1] + M[:,:,2]),
+# as the vertical transport fluxes; rho*K at the interface is K[1,Iz,IC]
 @kernel inbounds = true function VerticalDiffusionScalarKernel!(FTr,@Const(Tr),@Const(Rho),@Const(K),
-  @Const(dz))
+  @Const(dz),@Const(AreaV),@Const(M))
   iz, = @index(Local, NTuple)
   Iz,IC = @index(Global, NTuple)
 
@@ -1301,10 +1308,10 @@ end
   if Iz < Nz && IC <= NumG
     dzT = dz[Iz+1,IC]   
     dzB = dz[Iz,IC]   
-    grad = eltype(FTr)(2) * K[1,Iz,IC] * (Tr[1,Iz+1,IC] / Rho[1,Iz+1,IC] - 
-      Tr[1,Iz,IC] / Rho[1,Iz,IC]) / (dzT + dzB)
-    @atomic :monotonic FTr[1,Iz,IC] +=  grad / dzB
-    @atomic :monotonic FTr[1,Iz+1,IC] +=  -grad / dzT
+    Flux = eltype(FTr)(2) * K[1,Iz,IC] * (Tr[1,Iz+1,IC] / Rho[1,Iz+1,IC] - 
+      Tr[1,Iz,IC] / Rho[1,Iz,IC]) / (dzT + dzB) * AreaV[Iz+1,IC]
+    @atomic :monotonic FTr[1,Iz,IC] +=  Flux / (M[Iz,IC,1] + M[Iz,IC,2])
+    @atomic :monotonic FTr[1,Iz+1,IC] +=  -Flux / (M[Iz+1,IC,1] + M[Iz+1,IC,2])
   end  
 end  
 
@@ -1348,16 +1355,37 @@ end
   end  
 end  
 
-@kernel inbounds = true function SurfaceFluxScalarsKernel!(SurfaceFluxRhs!,F,@Const(U),@Const(p),
-  @Const(SurfaceData),@Const(dz))
+# surface fluxes F_S (SurfaceFluxRhs! returns F_S / dz) times the area of the surface
+# AreaV[1], divided by the assembled mass of the lowest layer.
+# ROBIN: the Robin condition -K dphi/dz(0) = C |v_a| (phi_S - phi_0) at z = 0 with the half-cell
+# flux k0 (phi_0 - phi_1), k0 = K(0) / (dz_1 / 2), eliminates phi_0 (series resistance):
+# F_S = C k0 / (k0 + C |v_a|) |v_a| (phi_S - phi_1), i.e. C_T and C_H scaled by k0 / (k0 + C |v_a|)
+@kernel inbounds = true function SurfaceFluxScalarsKernel!(SurfaceFluxRhs!,Eddy,F,@Const(U),@Const(p),
+  @Const(SurfaceData),@Const(dz),@Const(AreaV),@Const(M),::Val{NV},::Val{NSD},::Val{ROBIN}) where
+  {NV,NSD,ROBIN}
 
   IC, = @index(Global, NTuple)
 
   NumG = @uniform @ndrange()[1]
 
   if IC <= NumG
-    SurfaceFluxRhs!(view(F,1,1,IC,:),view(U,1,1,IC,:),p[1,1,IC],dz[1,IC],
-      view(SurfaceData,:,IC))
+    FT = eltype(F)
+    FU = zero(MVector{NV,FT})
+    if ROBIN
+      SDR = MVector{NSD,FT}(ntuple(i -> SurfaceData[i,IC], Val(NSD)))
+      k0 = Eddy(SVector(FT(1)),view(SurfaceData,:,IC),p[1,1,IC],FT(0.5)*dz[1,IC],FT(100)) /
+        (FT(0.5) * dz[1,IC])
+      Ua = SDR[Surfaces.UaPos]
+      SDR[Surfaces.CTPos] *= k0 / (k0 + SDR[Surfaces.CTPos] * Ua)
+      SDR[Surfaces.CHPos] *= k0 / (k0 + SDR[Surfaces.CHPos] * Ua)
+      SurfaceFluxRhs!(FU,view(U,1,1,IC,:),p[1,1,IC],dz[1,IC],SDR)
+    else
+      SurfaceFluxRhs!(FU,view(U,1,1,IC,:),p[1,1,IC],dz[1,IC],view(SurfaceData,:,IC))
+    end
+    fac = dz[1,IC] * AreaV[1,IC] / (M[1,IC,1] + M[1,IC,2])
+    @unroll for iv = 1 : NV
+      F[1,1,IC,iv] += fac * FU[iv]
+    end
   end  
 end
 

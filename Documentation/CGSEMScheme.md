@@ -1074,7 +1074,7 @@ the Float32 solution of the Cartesian frame is as accurate as the one of the
 spherical frame.
 
 **Time integration.**
-The vertical Jacobian (Section 7.2) depends only on $\Delta z$ and
+The vertical Jacobian (Section 8.2) depends only on $\Delta z$ and
 is unchanged; $u_z$ is treated explicitly like $u$ and $v$.
 
 **Scope and verification.**
@@ -1089,9 +1089,71 @@ hyperviscosity). After one day of integration $\rho$ and $\rho\theta$ agree
 to $2\cdot10^{-13}$ and $u$, $v$ to $10^{-11}$; after ten days the
 difference has grown to $5\cdot10^{-7}$ by the baroclinic instability.
 
-## 7 Time integration
+## 7 Vertical diffusion and surface fluxes
 
-### 7.1 Rosenbrock W-methods
+The parameterizations (surface layer, eddy diffusivity, TKE closure) are described in
+[Physics.md](Physics.md); this section gives their discretization in CGSEM. All terms are fluxes
+through the layer interfaces times the interface area, assembled like every other term: the flux
+is added to the two layers of an interface and divided by their assembled masses.
+
+**Interface areas.** With $|\mathcal J^3|^{(K)}_{e,ij,k} = |J\nabla\xi_3|$ at the bottom ($K=1$)
+and the top ($K=2$) of layer $k$
+
+$$
+A_{g,k+1/2} = \sum_{(e,i,j)\mapsto g}\tfrac12\bigl(|\mathcal J^3|^{(2)}_{e,ij,k} + |\mathcal J^3|^{(1)}_{e,ij,k+1}\bigr),
+\qquad A_{g,1/2} = \sum |\mathcal J^3|^{(1)}_{e,ij,1},\quad
+A_{g,N_z+1/2} = \sum |\mathcal J^3|^{(2)}_{e,ij,N_z}
+$$
+
+(`AreaVCGKernel!`, `Metric.AreaV[k,g]`, computed once in `MassMatrix!` with the same assembly and
+exchange as $M^{(K)}$, and like $M$ without the weights $\omega_i\omega_j$). For a flat layer
+$A_{g,k+1/2}/M_{g,k} = 1/\Delta z_k$; over orography and on the sphere the area factor and the
+inclination of the interfaces are contained.
+
+**Scalars** ($q = \theta$, tracers, $e$; `VerticalDiffusionScalarKernel!`):
+
+$$
+\mathcal D_{k+1/2} = (\rho K)_{k+1/2}\,\frac{2\,(q_{k+1} - q_k)}{\Delta z_k + \Delta z_{k+1}}\,A_{g,k+1/2},\qquad
+F^{\rho q}_k \mathrel{+}= \frac{\mathcal D_{k+1/2}}{M_{g,k}},\quad
+F^{\rho q}_{k+1} \mathrel{-}= \frac{\mathcal D_{k+1/2}}{M_{g,k+1}},
+$$
+
+no flux at the top; $\sum_k M_{g,k}F^{\rho q}_k$ of the interior fluxes vanishes.
+
+**Momentum** (`VerticalDiffusionMomentumKernel!`): the same fluxes of $u$, $v$ divided by
+$M_{g,k}\rho_k$, since $u$ and $v$, not the momentum, are prognostic.
+
+**Surface fluxes** through the lower interface (`SurfaceFluxScalarsKernel!`,
+`SurfaceFluxMomentumKernel!`):
+
+$$
+F^{\rho q}_1 \mathrel{+}= \frac{A_{g,1/2}}{M_{g,1}}\,F_S^{\rho q},\qquad
+F^{u}_1 \mathrel{+}= -\,\frac{A_{g,1/2}}{M_{g,1}}\,f_D\,C_M U_a\,u_t ,
+$$
+
+$u_t$ the part tangential to the surface normal. `Model.SurfaceFluxRhs` returns
+$F_S/\Delta z_1$, hence the factor $\Delta z_1 A_{g,1/2}/M_{g,1}$ in the code. This replaces the
+earlier $F_S/\Delta z_1$, which ignored the area factor and the inclination of the surface.
+
+**Eddy diffusivity.** $\rho K$ lives on the interfaces (`KV[1,k,g]` for $k+\tfrac12$).
+`EddyCoefficientKernel!` evaluates `Model.Eddy` with the state of layer $k$, the interface
+pressure and $\Delta z_1$; the TKE closure (`TkeColumnKernel!`) computes $K$ on the interfaces
+and the source per layer.
+
+**Implicit treatment** (`--JacVerticalDiffusion=true`): `JacTransportKernel!` assembles the
+tridiagonal matrices with
+$K^\pm = 2(\rho K)_{k\pm1/2}A_{g,k\pm1/2}/((\Delta z_k+\Delta z_{k\pm1})M_{g,k})$, for scalars with
+$1/\rho$ of the neighbour (`JDiff`), for the velocity with $1/\rho_k$ (`JDiffMom`); drag
+$f_D C_M U_a A_{g,1/2}/M_{g,1}$ (`JacDragKernel!`, `JDrag`) and TKE sink (`JDiss`) on the
+diagonal; `SchurSolveDiffKernel!` solves all components with the Thomas algorithm before the
+acoustic Schur solve. The column sums of $M\,$`JDiff` vanish (conservative). Open: the scalar
+Jacobian freezes $\rho$ ($J_D = LR^{-1}$); principle 5 of [Physics.md](Physics.md) shows that the
+missing term $-\phi\,\delta\rho$ makes the W-method unstable on thin layers in DGSEM. The surface
+heat and moisture fluxes are explicit.
+
+## 8 Time integration
+
+### 8.1 Rosenbrock W-methods
 
 The semi-discrete system $U' = F(U)$ is integrated with an $s$-stage
 Rosenbrock-type method in the transformed form [HairerWanner]
@@ -1135,7 +1197,7 @@ it is a W-method of order 2 and L-stable. Further tables (`SSPKnoth12L`, `ROS2W`
 available. Optionally (`CompensatedSum`) the final update
 $U^n + \sum_i m_i k_i$ is accumulated with Kahan compensated summation.
 
-### 7.2 Vertical Jacobian and Schur complement
+### 8.2 Vertical Jacobian and Schur complement
 
 Per column and horizontal node the Jacobian couples $w$ with $\rho$ and
 $\rho\theta$ (`JacAcousticKernel!`). It is built from the geometric
@@ -1197,11 +1259,11 @@ substitution $k_\rho = \gamma\Delta t\,(r_\rho + J_{\rho w}k_w)$,
 $k_{\rho\theta} = \gamma\Delta t\,(r_{\rho\theta} + J_{\rho\theta w}k_w)$
 and $k_{u,v,q} = \gamma\Delta t\,r_{u,v,q}$. The tridiagonal matrix is
 assembled in the first solve of a step (flag `CompTri`) and reused in the
-later stages, since $\gamma$ is the same for all stages. Optionally the vertical diffusion of the scalars
-is also treated implicitly by an extra tridiagonal solve per tracer
-(`SchurSolveTriDiffKernel!`).
+later stages, since $\gamma$ is the same for all stages. Optionally the vertical diffusion is also
+treated implicitly by a tridiagonal solve per component before the Schur
+solve (Section 7).
 
-## 8 Comparison with HOMME and ClimaCore
+## 9 Comparison with HOMME and ClimaCore
 
 All three dynamical cores use the same horizontal discretization: continuous
 Galerkin spectral elements on the cubed sphere with GLL collocation, lumped
@@ -1271,7 +1333,7 @@ Compared to the two other cores, the CGSEM scheme
   correction of the horizontal pressure gradient from the hydrostatic
   relation.
 
-## 9 Remarks
+## 10 Remarks
 
 - The approximation $\partial_z p \approx -\rho g$ in the terrain term of
   the horizontal pressure gradient (as in MPAS [KlempSkamarock2021]) is

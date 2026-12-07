@@ -1,0 +1,659 @@
+# Moist physics in the discontinuous Galerkin spectral element dynamical core of CGDycore.jl (`src/DGSEM`)
+
+*Tracers, moist thermodynamics, surface fluxes, vertical diffusion and positivity*
+
+Summary of the implementation
+
+*Converted from `DGSEMPhysics.tex`; the PDF is the reference for layout.*
+
+**Abstract.** This note describes how the physics of the continuous Galerkin core
+(`CGSEM`) has been carried over to the discontinuous Galerkin spectral
+element core (`DGSEM`) of CGDycore.jl. The dynamics is the
+conservative split form with the Kennedy–Gruber two-point flux, the LMARS
+interface flux and the HDG (hybridized) vertical implicit solve inside a
+Rosenbrock W-method. New are tracers in all parts of the dynamics, the
+moist pressure law, the Held–Suarez/TJ16 moist forcing, saturation
+adjustment, a surface layer that uses the bulk and Monin–Obukhov routines
+of CGSEM, a local DG (LDG) vertical diffusion with the surface fluxes as
+boundary fluxes at the bottom face, its implicit treatment as a second
+factor of the Rosenbrock stage matrix (approximate matrix factorization,
+AMF), and a Zhang–Shu positivity limiter for the tracers. The physical
+parameterizations themselves are the functions shared with CGSEM; they and
+the principles of the coupling are described in [Physics.md](Physics.md).
+This note contains only what is specific to the DG discretization.
+
+## 1 Overview and order of operations
+
+The prognostic variables at the nodes of an element are
+$\rho$, the Cartesian momentum $\rho\mathbf{v} = (\rho u_1,\rho u_2,\rho u_3)$,
+$\rho\theta$ and the tracer densities $\rho q_i$ (positions $6,\dots,NV$,
+$NV$ = `NumV` + `NumTr`; for the moist cases $q_v$ at
+`RhoVPos` = 6 and $q_c$ at `RhoCPos` = 7). In the vertical each
+element has $M$ Gauss–Lobatto–Legendre (GLL) nodes $\xi_k\in[-1,1]$ with
+weights $w_k$, the element height is $h$ and $J_k$ is the Jacobian of the
+element mapping at the node (it contains the factor $h/2$). The mass of a
+quantity $U$ in a column is $\sum_{\text{elements}}\sum_k w_k J_k U_k$ times
+the horizontal weights.
+
+One time step with the Rosenbrock method (`TimeStepper.jl`,
+`Rosenbrock.jl`) consists of
+
+1. per stage the right-hand side `FcnSplit!` (`DGSEM/Fcn.jl`):
+   pressure and temperature from the moist pressure law, volume and interface
+   fluxes of all variables including the tracers, forcing (Held–Suarez/TJ16),
+   sponge layer, and `SurfaceFluxDG!` before `ScaleMassMatrix!` (surface data,
+   eddy coefficients, TKE sources,
+   surface fluxes and the vertical diffusion);
+2. per stage the linear solve with the approximate Jacobian: the HDG
+   vertical solve including the tracers, then the column solve of the
+   vertical diffusion (Section 9.1);
+3. after the step `ProjectState!` (`Integration/Solve.jl`):
+   1. the Zhang–Shu limiter of the tracers (`--HorLimit=true`),
+   2. the saturation adjustment (`--TypeMicrophysics=Adjustment`).
+
+## 2 Tracers in the dynamics
+
+### 2.1 Volume flux
+
+In the split form every pair of nodes $(L,R)$ on a line of the element
+exchanges a two-point flux. For the tracers it is the density flux times the
+arithmetic mean of the mixing ratio (`TracerFlux` in `VolumeFlux.jl`),
+
+$$
+F^{\rho q_i}_{LR} = F^{\rho}_{LR}\,\tfrac12\,(q_{i,L} + q_{i,R}),
+$$
+
+exactly as $\rho\theta$ is treated in `KennedyGruberGrav`. A tracer
+with $q_i = 1$ reproduces the density flux, so a constant mixing ratio is
+preserved, and $q_i = \theta$ gives the flux of $\rho\theta$. The flux
+functions return the five dynamic components, `TracerFlux` appends the
+tracers (the antisymmetric part of the density flux is zero). For the
+vector-invariant form the primitive variable of all components from
+position 5 on is $U/\rho$.
+
+### 2.2 Interface flux
+
+After the Riemann solver for the dynamic variables (LMARS) the tracer flux
+at a face is the density flux times the upwind mixing ratio
+(`RiemannTracer!` in `RiemannNonLin.jl`),
+
+$$
+F^{\rho q_i} = F^{\rho}\, q_{i,\text{upwind}},\qquad
+q_{i,\text{upwind}} = q_{i,L}\ \text{if}\ F^\rho > 0,\ \text{else}\ q_{i,R}.
+$$
+
+The horizontal interface fluxes are accumulated without atomics in the slot
+array `FC`, which now has $NV$ instead of `NumV` components.
+
+### 2.3 Vertical implicit solve
+
+In the HDG solve (`JacHDG.jl`) the vertical flux of $\rho q_i$ is
+linearized as $q_i$ times the vertical mass flux, with $q_i$ frozen at the
+state of the Jacobian. The tracer rows are therefore those of $\rho\theta$
+with $\theta$ replaced by $q_i$: the face corrections and the vertical flux
+divergence of the solved momentum $r_3$ are applied after the Schur solve,
+the tracers do not feed back into the Schur complement. For the other
+vertical solvers (`TwoSidedSplit`, `OneSided`) the wrapper
+`JacTracer` (`JacCommon.jl`) gives the same result in closed form,
+
+$$
+k_{q_i} = \gamma\Delta t\, v_{q_i} + q_i\,(k_\rho - \gamma\Delta t\, v_\rho),
+$$
+
+so that a tracer with constant $q_i$ remains $q_i\rho$ (as in the vertical
+Schur solve of CGSEM).
+
+## 3 Moist pressure law
+
+With `--State=Moist` the pressure kernel uses `Models.MoistDG`, the moist
+pressure law of [Physics.md](Physics.md) (Section 2), per node. The
+temperature is stored in the auxiliary field `TAuxPos` for the forcing, the
+surface and the diagnostics.
+
+## 4 Initial state and forcing
+
+The DG initial conditions take the velocity components 2:4 of the profile
+function as Cartesian components. The moist Held–Suarez/TJ16 profile
+(`HeldSuarezMoistExample`) therefore returns
+$\mathbf{v}$ = `VelSphere2Cart`$(u,v,w)$ when called with
+`Cartesian=true`; the DG driver uses this form. Returning the
+spherical components $(u,v,w)$ instead was the cause of all early
+instabilities of the moist DG runs (a spurious initial flow with large
+vertical velocities). DG uses the deep-atmosphere geometry, so the balanced
+initial state is the deep one (`Param.Deep=true`).
+
+The forcing of TJ16 and of the Cartesian box `HeldSuarezMoistCart`
+([Physics.md](Physics.md), Section 3) and the sponge layer are evaluated
+per node; with `--SurfaceFluxMom` the Rayleigh friction of TJ16 is replaced
+by the surface drag. The sponge kernel passes
+views of $F$ and $U$ to the damping function instead of private arrays,
+which is required on Metal.
+
+## 5 Saturation adjustment
+
+After every step each node is adjusted with the saturation adjustment of
+[Physics.md](Physics.md) (Section 2; `CondensationDGKernel!` in
+`DGSEM/Condensation.jl`, one thread per column). The column precipitation
+adds the condensed mass $C_k$ with the vertical quadrature weights,
+$P = \sum_{\text{elements}}\sum_k C_k\,w_k h/2$, the quadrature of the
+tracer mass, so that $\mathrm{d}W/\mathrm{d}t = E - P$ closes.
+
+## 6 Surface layer
+
+The lowest element plays the role of the lowest CGSEM layer
+(`SurfaceDGKernel!` in `DGSEM/BoundaryLayer.jl`). Its mass
+weighted mean
+
+$$
+\bar U = \frac{1}{V}\sum_k w_k J_k U_k,\qquad V = \sum_k w_k J_k,
+$$
+
+with the velocity rotated to the local (east, north) components on the
+sphere and in Cartesian components on Cartesian grids, is the input of the
+CGSEM routines:
+
+- `Model.SurfaceValues` (sea surface temperature and saturation
+  humidity of TJ16, or the default surface),
+- `Model.SurfaceFluxValues` at the height $z_a = h_1/2$ (bulk
+  coefficients with `--SurfaceScheme=Bulk`, Monin–Obukhov with
+  `MOST`; sea roughness after COARE 3.5), which stores
+  $C_M$, $C_T$, $C_H$ and $|\mathbf{v}_a|$ in `SurfaceData`,
+- `Model.Eddy` for $\rho K$ (constant, bulk or simple coefficient),
+  stored in `KV`.
+
+The schemes are those of [Physics.md](Physics.md), Section 4.
+
+**Eddy coefficient.** Each node gets the coefficient of Reed and
+Jablonowski (2012) with its own density and pressure,
+
+$$
+\rho K = \rho\, C\,|\mathbf{v}_S|\,L \cdot
+\begin{cases} 1, & p \ge p_{\text{pbl}},\\
+\exp\!\left[-\left(\frac{p_{\text{pbl}}-p}{p_{\text{strato}}}\right)^2\right], & p < p_{\text{pbl}},
+\end{cases}
+$$
+
+with $p_{\text{pbl}}$ and $p_{\text{strato}}$ fixed. The length $L$ (the
+$z_a$ of Reed and Jablonowski) is no free parameter but the length of the
+surface flux: the flux $C|\mathbf{v}_S|(\phi_{\text{skin}}-\phi_S)\,A$
+is added to the right hand side before the division by the mass matrix,
+so it changes the lowest cell (node) with the rate $C|\mathbf{v}_S|\,A/M_1$,
+and $L = M_1/A$. In CGSEM $L = \Delta z_1/2$, the share of the surface node of the linear lowest layer (`M[1,IC,1]`) and the height of the flux computation; in DGSEM the surface flux
+is added like the Riemann interface flux with the area divided by the GLL
+weight, $A/w_1$ (`VolSurfV`), and divided by $J_1$, so
+$L = J_1 w_1/A = h_1 w_1/2$ (`J[1,1,IC]/VolSurfV[1,IC]`). With order $N$
+and $w_1 = 2/(N(N+1))$, $L = h_1/(N(N+1))$; for $h_1 = N\,\Delta z$:
+$L = \Delta z/(N+1)$, i.e. 50 m (DG order 1,
+100 m), 25 m (DG order 3, 300 m). With this $L$ in $K$ the tracer flux of DG order 3 (300 m) was half that
+of CGSEM and DG order 1 (tracer-only test, $E\propto L$). Since 2026-12-07
+$K$ therefore uses a fixed $z_a = 50$ m in all models and orders
+(`--EddyZa`, default 50; `--EddyZa=0` takes $L$); the surface flux keeps $L$. Until 2026-12-06 $L$ was $h_1/2$ (150 m
+for order 3 with 300 m, three times the 50 m of CGSEM) and earlier each
+node got $K$ with its own height (the surface node then had about six
+times less $K$ and became superadiabatic).
+
+**Surface state.** With `--SurfaceRobin=true` the bulk formula takes
+$\mathbf{v}_S$ and $T_S$ of the surface node at $z=0$; CGSEM takes the
+values of the lowest cell. $T_{\text{skin}} - T$ is formed without a
+reduction of $T_{\text{skin}}$ to the pressure half a layer above the
+surface (removed 2026-12-06 in both models).
+
+Without `--SurfaceRobin` the exchange point is the element mean, away
+from the wall; Section 12 discusses this choice. The surface normal
+$\mathbf{n}_S$ is $(0,0,1)$ in the local frame on the sphere and the unit
+normal of the bottom face (`NVV`, the terrain normal) on Cartesian
+grids; the wind speed $|\mathbf{v}_a|$ is the tangential part with respect to
+$\mathbf{n}_S$.
+
+## 7 Vertical diffusion with local DG
+
+### 7.1 Continuous form
+
+For $\phi = U/\rho$ (the Cartesian velocity components with
+`--VerticalDiffusionMom`, $\theta$ and the $q_i$ with
+`--VerticalDiffusion`) the vertical diffusion is
+
+$$
+\frac{\partial(\rho\phi)}{\partial t} =
+\frac{1}{A}\frac{\partial}{\partial z}\left(A\,\rho K\,\frac{\partial\phi}{\partial z}\right),
+\qquad A = \frac{2J}{h},
+$$
+
+where $A$ is the area factor of the column (the horizontal area of a node,
+which grows with height on the sphere).
+
+### 7.2 Discrete operator
+
+In each element with $c = 2/h$ and the GLL derivative matrix
+$D_{ij} = \ell_j'(\xi_i)$ the LDG scheme with alternating fluxes
+(`VerticalDiffusionDGKernel!`) is
+
+$$
+\begin{aligned}
+g_i &= \sum_j D_{ij}\phi_j + \frac{\delta_{i1}}{w_1}\,(\phi_1 - \phi_M^{\downarrow})
+\quad\text{(interior faces, } \phi^* \text{ from the element below)},\\
+\sigma_i &= J_i\,c\,(\rho K)_i\,c\,g_i,\\
+r_i &= \sum_l D_{il}\sigma_l
+     + \frac{\delta_{iM}}{w_M}\,(\sigma^{*}_{\text{top}} - \sigma_M)
+     - \frac{\delta_{i1}}{w_1}\,(\sigma^{*}_{\text{bot}} - \sigma_1),\\
+\frac{\partial(\rho\phi)_i}{\partial t} &\mathrel{+}= \frac{r_i}{J_i}.
+\end{aligned}
+$$
+
+In the code $r_i$ is a flux sum like the interface fluxes: it is added to
+the right-hand side before `ScaleMassMatrix!`, which divides all terms by
+$J$ (flux form, [Physics.md](Physics.md), principle 1).
+
+The diffusive flux at a face is taken from the element above,
+$\sigma^*_{\text{top}} = \sigma_1^{\uparrow}$ (with its own corrected
+gradient), so at the lower face of an interior element
+$\sigma^*_{\text{bot}} = \sigma_1$ and the correction vanishes. At the
+model top $\sigma^*_{\text{top}} = 0$. At the surface
+$\sigma^*_{\text{bot}} = -J_1 c\,F_S$ with the upward surface flux $F_S$
+(Section 8); without surface flux $F_S = 0$, and at the
+surface no jump term enters the gradient.
+
+### 7.3 Conservation and dissipation
+
+The summation-by-parts property $\sum_i w_i D_{il} = \delta_{lM} - \delta_{l1}$
+gives for one element
+
+$$
+\sum_i w_i J_i\,\frac{r_i}{J_i} = \sigma^*_{\text{top}} - \sigma^*_{\text{bot}},
+$$
+
+which telescopes over the column because both sides of a face use the same
+flux. The column integral $\sum w_k J_k\,\rho\phi$ changes only by the
+surface flux $J_1 c\,F_S = A_S F_S$. With the frozen $\rho$ the operator
+$\phi\mapsto r$ is symmetric negative semi-definite in the inner product
+of the weights $w_k$ (alternating LDG fluxes), so the scheme is dissipative.
+A unit test (`DIFFTEST` in the test script) confirms conservation to
+$10^{-16}$ and the decay of $\sum w J\rho\phi^2$.
+
+## 8 Surface fluxes as the flux at the bottom face
+
+The surface fluxes are not distributed over the lowest element as a volume
+source, they are the flux at the bottom face of the LDG diffusion, treated
+like a Riemann flux: the flux density (transfer velocity times the
+difference to the surface value) times the area of the face, divided by the
+mass matrix afterwards. With $A_S = |J\nabla\xi_3|$ at the surface node and
+`VolSurfV` $= A_S/w_1$ (`SurfaceSourceDGKernel!`)
+
+$$
+F_1 \mathrel{+}= \frac{A_S}{w_1}\,F_S
+\quad\Longrightarrow\quad
+\frac{\partial(\rho\phi)_1}{\partial t} \mathrel{+}= \frac{A_S\,F_S}{w_1 J_1}
+$$
+
+at the surface node $k=1$ of the lowest element only. Without terrain
+$A_S = 2J_1/h_1$ and the source is $2F_S/(w_1h_1)$; with terrain $A_S$
+contains the inclination of the face. For $M=4$ GLL nodes $w_1 = 1/6$, i.e.
+the node sees the flux as if it was deposited in a layer of thickness
+$w_1h_1/2 = h_1/12$; the diffusion carries it upwards.
+
+- Scalars: $F_S$ of $\rho$, $\rho\theta$ and $\rho q_v$ from the CGSEM
+  function `Model.SurfaceFluxRhs` (which returns $F_S/h_1$, multiplied by
+  $h_1$ again, evaluated with the element mean at $z_a = h_1/2$),
+  e.g. $F_S^{\rho q_v} = -C_H|\mathbf{v}_a|\,(\rho q_v - \rho q_{vs})$ and the
+  sensible heat flux $-C_T|\mathbf{v}_a|\,(T_a - T_S)$ converted to $\rho\theta$
+  including the enthalpy of the evaporated vapour.
+- Momentum: the stress $-f_D\,C_M|\mathbf{v}_a|\,(\overline{\rho\mathbf{v}})_t$ of the
+  part of the mean momentum tangential to the bottom face (normal
+  $\mathbf{n}_S$ from `NVV`), $f_D$ = `DragFac`.
+
+The total mass (dry and moist) changes only by the evaporated water.
+
+## 9 Implicit treatment of the vertical diffusion
+
+Write the diffusion operator as $L\phi$ with $\phi = R^{-1}U$,
+$R = \operatorname{diag}(\rho)$. The diffusion is part of the right-hand
+side and implicit only through the stage matrix of the Rosenbrock method;
+there is no separate diffusion step.
+
+### 9.1 Second factor of the Rosenbrock stage matrix (AMF)
+
+The stage matrix $I - \gamma\Delta t\,(J_A + J_D)$ is
+approximated by the product of two factors,
+
+$$
+I - \gamma\Delta t\,(J_A + J_D) \approx
+(I - \gamma\Delta t\,J_A)\,(I - \gamma\Delta t\,J_D),
+\qquad J_D\,\delta U = L\,R^{-1}(\delta U - \phi\,\delta\rho),
+$$
+
+with the error $(\gamma\Delta t)^2 J_A J_D$, which the W-method tolerates as
+part of its approximate Jacobian. Every stage solves two linear systems one
+after the other (wrapper `JacDiff` around the Jacobian of the
+dynamics):
+
+1. the HDG vertical solve of the acoustics and buoyancy (with tracers),
+   $k \leftarrow (I - \gamma\Delta t J_A)^{-1}\,k$;
+2. the column solve of the diffusion,
+   $(R - \gamma\Delta t\,L)\,y = k - \phi\,k_\rho$,
+   $k \leftarrow R\,y + \phi\,k_\rho$, where $k_\rho$ is the density
+   component of the HDG solution (the row of $\rho$ in $J_D$ is zero).
+
+$\rho$, $\phi$ and $\rho K$ are frozen at the first stage (`Jac!`).
+The term $-\phi\,\delta\rho$ is necessary: it is as stiff as $L$, and with
+$J_D = L R^{-1}$ alone the W-method is unstable on thin elements (1D
+finite-difference model with stretched grid: spectral radius of the
+amplification matrix 26 at $\Delta t = 30$ s and $4\cdot10^4$ at
+$\Delta t = 300$ s, stable with the full $J_D$). The solve conserves the
+column mass weighted sums: the interior LDG fluxes telescope,
+$\mathbf{1}^T M L = 0$, hence $\sum M k$ is unchanged.
+
+### 9.2 Implicit surface coupling
+
+The bottom-face flux is linearized,
+
+$$
+F_S \approx -C_v\,\bar\rho\,(\bar\phi - \phi_S),\qquad
+\bar\rho\,\frac{\partial\bar\phi}{\partial\phi_j} = \frac{w_j J_j \rho_j}{V},
+$$
+
+with the transfer velocity $C_v = f_D C_M|\mathbf{v}_a|$ for the momentum,
+$C_T|\mathbf{v}_a|$ for $\theta$, $C_H|\mathbf{v}_a|$ for $q_v$ and $0$ otherwise
+(array `Cs`, filled in `Jac!` from `SurfaceData`). The first
+row of the lowest block gets
+
+$$
+(R - \gamma\Delta t\,L)_{1j} \mathrel{+}=
+\gamma\Delta t\,\frac{A_S}{w_1 J_1}\,C_v\,\frac{w_j J_j\rho_j}{V},
+$$
+
+so the surface flux is implicit with respect to the state of the lowest
+element. The explicit flux in the right-hand side is the full nonlinear
+one; the linearization enters only the stage matrix. For the momentum the
+linearization uses all three Cartesian components (the flux acts on the
+tangential part only); this is again an approximation of the Jacobian.
+
+### 9.3 Block Thomas algorithm
+
+The matrix $R - \gamma\Delta t\,L$ of a column is block tridiagonal with
+$M\times M$ blocks. The coupling to the element below enters only through
+$\phi_M^{\downarrow}$ (a column vector $a$), the coupling to the element
+above only in row $M$ through the full row $\sigma_1^{\uparrow}$ (a row
+vector $c^T$). The off-diagonal blocks have rank one, so the forward
+elimination needs only $b = B^{-1}e_M$ per element and the update of the
+next diagonal block is $B^{\uparrow} \leftarrow B^{\uparrow} - a\,b_M\,c^T$.
+Each $M\times M$ block is factorized by LU without pivoting (the matrix is a
+diagonal scaling of a symmetric positive definite matrix), the backward
+sweep subtracts $b\,(c^T y^{\uparrow})$. One GPU thread handles one column
+(`SolveDiffusionDGKernel!`); with surface coupling the matrices differ
+between the variables, so the factorization is repeated per variable.
+The solver reproduces a dense solve to $5\cdot 10^{-15}$.
+
+## 10 TKE closure
+
+With `--Turbulence=true` the closure `Models.TKEModel` of
+[Physics.md](Physics.md) (Section 5) is used with $\rho e$ as the first
+tracer (`TkePos` = `NumV` + 1). Transport and diffusion are those of every
+tracer (Sections 2 and 7); the source and the eddy diffusivity are computed
+per node in `TkeDGKernel!` (one thread per column):
+
+- The vertical derivatives in $S^2$ and $N^2$ are element-local,
+  $\partial/\partial z = (2/h)\sum_j D_{ij}(\cdot)_j$; $\mathbf{v}_t$ is the
+  velocity tangential to the vertical face normal of the node.
+- $z$ is the height of the node above the surface along the column, at least
+  $w_1h_1/2$ (the surface node).
+- The source is linear in $\rho e$:
+
+  $$
+  F^{\rho e}_i \mathrel{+}= J_i\bigl(\rho K\,(S^2 + \max(-N^2,0)) - r\,\rho e\bigr),\qquad
+  r = \frac{\varepsilon + K\max(N^2,0)}{e},
+  $$
+
+  with $\rho e$ clipped at 0 in the sink. At the surface node the shear
+  production is $u_*^3/(\kappa z)$ of the surface layer (with
+  `--SurfaceFluxMom`).
+- $\rho K$ at the nodes replaces the coefficient of `Model.Eddy` for all
+  diffused variables.
+- $r$ (`DTke`) is added to the diagonal of the TKE rows of the column solve,
+  $\gamma\Delta t\,\rho\,r$.
+
+With the sinks evaluated at the clamped $e_{\min}$ instead, the stable layer
+of the rotor case drove whole elements to $\rho e < 0$; with the linear form
+$\rho e$ stays non-negative.
+
+## 11 Positivity of the tracers
+
+The Zhang–Shu limiter (`ZhangShuKernel!`) works per three-dimensional
+element on $\rho q_i$ with the quadrature weights
+$w_k\,w_i^H w_j^H J$:
+
+$$
+\overline{\rho q} = \frac{\sum w\,\rho q}{\sum w},\qquad
+\theta = \frac{\overline{\rho q}}{\overline{\rho q} - \min\rho q},\qquad
+\rho q \leftarrow \overline{\rho q} + \theta\,(\rho q - \overline{\rho q})
+$$
+
+if the minimum is negative. The limiter conserves the element mass and
+makes all nodal values non-negative if the mean is positive; an element
+with a non-positive mean is set to its mean. It is applied after every
+step (`--HorLimit=true`).
+
+Alternatives kept on the list: subcell limiting with invariant domain
+preservation or FCT as in Trixi.jl (tracer flux = mass flux times upwind
+$q$ on the GLL subcells), a hybrid vertical scheme (explicit where the
+subcell Courant number is at most one, implicit upwind otherwise), CAAS,
+column mass borrowing, modified Patankar Runge–Kutta (MPRK) and a
+vertical Lagrangian remap. The vertical Courant number on the GLL subcells,
+$|w|\Delta t/(w_k h/2)$, is part of the diagnostics.
+
+## 12 Wall models in DG discretizations
+
+The treatment of the surface layer follows the practice of wall-modelled
+large-eddy simulation with DG methods:
+
+- The wall model provides the flux at the wall face, it is imposed
+  weakly through the numerical (viscous) flux and not as a volume source.
+  In FLEXI (DGSEM, BR1 lifting) the viscous flux at the wall is replaced by
+  the wall shear stress of the wall function, the wall-normal part is
+  computed as without the model (Klose et al.; Spalding law in FLEXI).
+  ClimateMachine (nodal DG for atmospheric LES, Sridhar et al. 2022) imposes
+  the bulk drag $-\rho C_d|\mathbf{v}|\mathbf{v}$, the evaporation and the moist static
+  energy flux $-\rho C_h|\mathbf{v}|(\mathrm{MSE}-\mathrm{MSE}_S)$ as inhomogeneous
+  Neumann conditions on the diffusive flux at the bottom face, using only
+  the interior gradients to avoid over-specification.
+- The state that drives the wall model is taken away from the wall.
+  Frère et al. (2017) found that the input at the top of the first element
+  or at the wall nodes gives poor results because the solution in the wall
+  element is under-resolved, and recommend the bottom of the second element
+  (available through the neighbour data); the DLR DGSEM study uses the same
+  point, flux reconstruction studies the interface between the first and the
+  second element.
+- The time integration of the surface terms is rarely discussed;
+  ClimateMachine integrates vertically implicit (HEVI/IMEX).
+
+CGDycore uses the mean of the lowest element at $z_a = h_1/2$, which
+corresponds to the lowest CGSEM layer. Taking the face between the first and
+the second element ($z_a = h_1$) is a possible alternative.
+
+## 13 Implementation notes for GPUs and Metal
+
+- One thread per column for the surface layer, the diffusion solve and
+  the saturation adjustment; one thread per element for Zhang–Shu.
+- No private arrays in kernels that call model functions (the damping
+  receives views); closures in `ntuple` must not capture reassigned
+  variables (boxing breaks Metal), hence `SumLowestElement` and a
+  constant $1/V$.
+- Floating-point constants of the setup (e.g. the bulk coefficient
+  $C_E$) are converted to the working precision.
+- Float32 on Metal uses the variants `KennedyGruberGravDiff` and
+  `RiemannLMARSDiff` with `MetricType=Double`.
+
+## 14 Tests
+
+Moist TJ16 aquaplanet, conservative split form, Rosenbrock SSP-Knoth,
+$\Delta t = 300$ s, cubed sphere $n_{\text{Panel}} = 4$, 16 uniform
+elements of 1875 m, polynomial order 3, bulk surface fluxes
+($C_E = 4.4\cdot10^{-3}$), sponge, Zhang–Shu, 10 days, no condensation:
+
+| diffusion / surface flux | device | max \|w\| | Courant | max $q_v$ | dry mass |
+|---|---|---:|---:|---:|---:|
+| AMF, spread source, $\theta,q$ | CPU F64 | 0.141 | 0.25 | 0.0197 | 0 |
+| AMF, spread source, $+\mathbf{v}$, drag | CPU F64 | 0.186 | 0.27 | 0.0223 | 0 |
+| AMF, bottom face, $\theta,q$ | CPU F64 | 0.146 | 0.28 | 0.0237 | 7e-11 |
+| AMF, bottom face, $+\mathbf{v}$, drag | CPU F64 | 0.155 | 0.28 | 0.0242 | -1e-10 |
+| AMF, bottom face, $+\mathbf{v}$, drag | Metal F32 | 0.155 | 0.28 | 0.0242 | 1e-8 |
+
+All runs are stable; Metal and CPU agree. With the flux at the bottom face
+the surface node is moister (the runs have no condensation). With
+condensation the run at $n_{\text{Panel}} = 4$ fails after about five days
+(grid-scale convection on 2500 km elements, CGSEM is unstable at this
+resolution as well).
+
+### TJ16 with condensation on the GPU
+
+$n_{\text{Panel}} = 32$ (elements of about 300 km, order 3), 16 uniform
+elements, $\Delta t = 50$ s, saturation adjustment ($\tau_R = 300$ s), bulk
+fluxes of $\theta$ and $q_v$ at the bottom face, Rayleigh friction, AMF,
+Zhang–Shu, one A100, Float64: 100 days stable (2.8 h wall time).
+Precipitation and evaporation balance ($P = 8.3$, $E = 8.3$ mm/day at day
+100, column water 33 mm); $\max|w|$ 4–6.5 m/s, subcell Courant number up to
+2.1, $\max|\mathbf{v}_h|$ 106–176 m/s, dry mass drift $-1.2\cdot10^{-6}$ after
+100 days. The large wind maximum and the slow mass drift are still to be
+checked. This run used the code before the $\rho$-dependence of $J_D$
+(Section 9.1); the same setup with the current code gives NaN within the
+first 10 days, which is under investigation.
+
+### TJ16 comparison with CGSEM (2026-12)
+
+Both models with the same physics: TJ16 forcing of the temperature $T$ of the
+moist pressure law (CGSEM had relaxed $T_v$, about 3 K cooler in the
+tropics), $K = C|\mathbf{v}_a|z_a$ of the lowest layer or element,
+$\Delta t = 50$ s, sponge on $w$ (`--Relax`) and on the horizontal wind
+(`--RelaxH=1e-4`, without it the top node reached 150–225 m/s),
+$n_{\text{Panel}} = 32$. Results over 10 days:
+
+- Uniform grids: the exchange state of a 1875 m lowest element (order 3,
+  16 elements) is too dry and cold, the evaporation of a passive tracer
+  (`SurfaceFluxPassive`, sensible heat and a tracer with the latent heat
+  formula, no feedback) is nine times that of CGSEM. Order 1 with 48
+  elements agrees with CGSEM (0.25 against 0.20 mm/day). Uniform 48 levels
+  give grid-scale equatorial convection in both models; DG has $w$ up to
+  12 m/s and a vertical Courant number of 4 at $\Delta t = 50$ s (the
+  vertical advection is explicit) and fails, $\Delta t = 25$ s survives.
+- Geometric stretching from 100 m: CGSEM (48 layers to 1500 m) is stable,
+  $P = 1.4$ mm/day at day 10, $\max|\mathbf{v}_h|$ 40–55 m/s,
+  $\max|w| \le 3$ m/s. DG order 1 on the same levels is stable but
+  $\max|w|$ 6–11 m/s, Courant number up to 1.9, $\max|\mathbf{v}_h|$
+  55–95 m/s. DG order 3 (16 elements to 4000 m) fails at day 2.5.
+- In both DG runs the lowest node at 65–90° latitude spins up from day 1.5
+  (67 m/s, 120–155 m/s at day 2), while the surface node is 15–25 K warmer
+  in $\theta$ than the next node (CGSEM 8–15 K between the two lowest
+  layers, no spin-up). Cold polar air over the 271 K SST is heated faster
+  than the diffusion removes the heat. Without surface fluxes the spin-up
+  does not occur, with $\Delta t = 25$ s it is unchanged: the sensible heat
+  flux into the bottom node of the DG element is the cause, not the time
+  step or the condensation.
+
+### One-dimensional tracer column
+
+A tracer in a 3 km column with constant $K$, the LDG operator and the
+bottom-face flux of Sections 7 and 8, against the CGSEM finite volumes and the
+exact solution (cosine series), integrated exactly in time. With a constant
+flux $F$ DG of order 3 with 100 m elements reproduces the exact nodal values
+and the exact mean of the lowest 100 m to $10^{-2}$ after one hour
+($K = 1$ m$^2$/s); order 1 has an error of 13.5 at the surface node at one
+hour (exact 67.7), which decays within six hours; the FV cell mean is 5 %
+low. The exact solution itself has a large gradient at the ground,
+$\phi(0) - \phi(50\,\text{m}) = 38.6$ at one hour, $F/K$ at the surface. With
+the bulk flux $F = C|\mathbf{v}_a|(\phi_s - \phi_a)$ ($C|\mathbf{v}_a| =
+0.022$ m/s, $K = C|\mathbf{v}_a|\,z_a$) and the element mean as $\phi_a$ the
+flux of DG order 1 and 3 with 100 m elements agrees with a 1 m FV reference
+within 2 % at one hour and exactly after six hours; the FV 100 m flux is 4 %
+high at one hour. The surface node approaches the surface value $\phi_s$ (as
+the exact solution does), the FV layer at 50 m cannot show this. A 300 m
+element overestimates the flux by 50 % at one hour (exchange state too far
+from the surface value) and its surface node overshoots $\phi_s$ by 30 %. The
+surface node as exchange state underestimates the flux by 30 %. Hence the LDG
+diffusion and the bottom-face flux are correct, and the surface node of the
+3-D runs 15–25 K warmer than the next node is the air–sea difference
+($\theta_s - \theta$) that the vertical resolution of DG resolves; the polar
+spin-up is the response of the dynamics to it.
+
+With 300 m elements of order 3 (node spacing about 100 m, 10 elements)
+against 30 FV cells of 100 m: for the constant flux the means of the DG
+polynomial over the 100 m layers agree with the FV values and the exact
+solution (DG closer to the exact one, e.g. 122.03, FV 120.71, exact 122.16
+after 6 h). With the bulk flux the element mean over 300 m as exchange
+state gives 50 % too much flux and air warmer than the surface
+(layer 1: 1.22 at 6 h against $\phi_s = 1$); the mean of the polynomial over
+the lowest 100 m (the FV cell 1) reproduces the 1 m reference (flux 0.0111
+at 1 h, layers to $10^{-3}$), the value at $z = 50$ m nearly so (0.0115,
+as FV). The exchange state should therefore be the mean over the lowest
+sub-cell $h_1/(M-1)$, not over the element.
+
+### Cartesian box
+
+`HeldSuarezMoistCart` ($2\cdot10^4$ km box, surface air 1 K below the SST,
+[Physics.md](Physics.md), Section 3), bulk surface layer with nodal $K$,
+bottom-face fluxes, AMF: stable on uniform grids with and without drag and
+momentum diffusion; on a grid stretched from 120 m stable for 10 days with
+the full boundary layer once $J_D$ contains the $\rho$-dependence (before:
+failure after 32 steps).
+
+### Column
+
+`ColumnThetaCart` ($\theta$ perturbation, surface 305 K, $K$ = 10 m²/s,
+$\Delta t = 300$ s, order 3): stable for one day with 500 m elements and with
+a lowest element of 100 m (lowest node spacing 28 m), which is the
+resolution of the applications. With 10 m (2.8 m lowest node spacing) and
+72 m lowest elements it still fails at $\Delta t = 300$ s (stable at
+$\Delta t = 30$ s); a 50 m element with a different stretching was stable,
+so the limit is not only a function of the lowest element.
+
+Open: the GPU regression, stretched grids (after the uniform grids work with
+all physics), the exchange point of the surface layer, the subcell and
+vertical positivity methods.
+
+### Rotor case (Doyle and Durran 2002)
+
+The CGSEM rotor case (`Jobs/NHCart/CG/RotorCart`) runs with the DG
+setup `Jobs/NHCart/DG/RotorCartDG`: two-layer stratification
+($N = 0.025$ s$^{-1}$ below 3 km, $0.01$ s$^{-1}$ above), $U = 25$ m/s,
+Witch of Agnesi ridge $h_0 = 600$ m, $a = 10$ km, $z_0 = 0.1$ m, MOST
+surface layer with the drag at the bottom face, free slip upstream of
+$x=-20$ km, TKE closure, AMF. The figures show a test on the Mac (Metal,
+Float32) with 1.6 km elements of order 4 (400 m node spacing, four times
+coarser than the production setup), 55 elements of order 3 from 30 m to
+300 m, $\Delta t = 0.25$ s, after 30 minutes
+(`Examples/PlotRotorDG.jl`). The lee-side downslope wind reaches
+44 m/s, followed by a hydraulic jump with up- and downdrafts of 4 m/s near
+$x = 12$–$17$ km; the TKE is produced in the surface layer of the lee
+slope and in the jump. Mass and $\rho\theta$ are conserved to the Float32
+round-off. With sinks linear in the actual $\rho e$ (Section 10)
+$\rho e$ stays non-negative; with the sinks evaluated at the clamped
+$e_{\min}$ the stable layer had driven whole elements to $\rho e < 0$.
+
+![u](DGSEMRotor_u.png)
+![w](DGSEMRotor_w.png)
+![TKE](DGSEMRotor_tke.png)
+
+### Stretched vertical grid
+
+TJ16 without condensation on 16 elements stretched from 120 m at the ground
+($n_{\text{Panel}}=4$, AMF, bottom-face fluxes, $\Delta t = 300$ s): with the
+$\rho$-dependence of $J_D$ stable for 10 days with momentum diffusion and
+drag (subcell Courant number up to 3.2 in the lowest element); without
+momentum diffusion and drag it fails after 4.5 days. Before the
+$\rho$-dependence the runs failed after 3.5–4.4 days. Postponed until the
+uniform grids work with all physics.
+
+## References
+
+- C. Frère, C. Carton de Wiart, K. Hillewaert, P. Chatelain,
+  G. Winckelmans, Application of wall-models to discontinuous Galerkin LES,
+  Phys. Fluids 29, 085111 (2017).
+- B. Klose et al., wall-modelled LES with DGSEM (FLEXI) for a transonic
+  cascade, DLR, <https://elib.dlr.de/193414/>.
+- A. Sridhar et al., Large-eddy simulations with ClimateMachine v0.2.0,
+  Geosci. Model Dev. 15, 6259–6284 (2022).
+- X. Zhang, C.-W. Shu, On maximum-principle-satisfying high order schemes
+  for scalar conservation laws, J. Comput. Phys. 229, 3091–3120 (2010).
+- B. Cockburn, C.-W. Shu, The local discontinuous Galerkin method for
+  time-dependent convection-diffusion systems, SIAM J. Numer. Anal. 35,
+  2440–2463 (1998).
+- T. Thatcher, C. Jablonowski, A moist aquaplanet variant of the
+  Held–Suarez test, Geosci. Model Dev. 9, 1263–1292 (2016).

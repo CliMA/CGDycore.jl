@@ -138,6 +138,7 @@ end
 
 function Fcn!(F,U,FE,Metric,Phys,Cache,Exchange,Global,Equation::Models.EquationType)
 
+  GhostMirror!(U,Global.Model.LateralBC,Global.ParallelCom.NumberThreadGPU)
   FcnPrepare!(U,FE,Metric,Phys,Cache,Exchange,Global)
 
   backend = get_backend(F)
@@ -183,6 +184,7 @@ function Fcn!(F,U,FE,Metric,Phys,Cache,Exchange,Global,Equation::Models.Equation
   Koeff = Global.Model.HyperDDiv
   Temp1 = Cache.Temp1
   @views q = Cache.q[:,:,:,1:2*NumTr]
+  @views qB = Cache.q[:,:,:,2*NumTr+1:4*NumTr]
   NumberThreadGPU = Global.ParallelCom.NumberThreadGPU
   Proc = Global.ParallelCom.Proc
   Force = Global.Model.Force
@@ -196,6 +198,9 @@ function Fcn!(F,U,FE,Metric,Phys,Cache,Exchange,Global,Equation::Models.Equation
   GridForm = Global.Grid.Form
   Curvature = CurvatureCoefficient(FT(Global.Grid.Rad),GridForm,Equation)
   HorLimit = Global.Model.HorLimit
+  # Hyperdiffusion of the tracers only without the limiter; with or without it the transport
+  # conserves the tracer mass with the quadrature weights (Metric.MMass)
+  TrHV = ~HorLimit && NumTr > 0
 
   KoeffCurl = Global.Model.HyperDCurl
   KoeffGrad = Global.Model.HyperDGrad
@@ -272,7 +277,7 @@ function Fcn!(F,U,FE,Metric,Phys,Cache,Exchange,Global,Equation::Models.Equation
     LenTemp1 += 1
     @views CacheTke = Temp1[:,:,:,LenTemp1:LenTemp1]
   end  
-  if ~HorLimit && NumTr > 0
+  if TrHV
     @views CacheTr = Temp1[:,:,:,LenTemp1+1:LenTemp1+NumTr]
     LenTemp1 += NumTr
   end  
@@ -358,8 +363,12 @@ function Fcn!(F,U,FE,Metric,Phys,Cache,Exchange,Global,Equation::Models.Equation
   KDivRhoTrUpwind3Kernel! = DivRhoTrUpwind3Kernel!(backend, groupTr)
   KDivRhoTrUpwind3New2Kernel! = Frame isa Models.CartesianFrame ?
     DivRhoTrUpwind3New2CartKernel!(backend, groupTr) : DivRhoTrUpwind3New2Kernel!(backend, groupTr)
-  KDivRhoTrUpwind3LimKernel! = DivRhoTrUpwind3LimKernel!(backend, groupTr)
+  KDivRhoTrUpwind3LimKernel! = Global.Model.HorLimitType in ("CAAS","CAASSplit") ?
+    DivRhoTrUpwind3CAASKernel!(backend, groupTr) : DivRhoTrUpwind3LimKernel!(backend, groupTr)
   KLimitKernel! = LimitKernel!(backend, groupL)
+  HorLimitFused = Global.Model.HorLimitType == "CAAS" && !(Frame isa Models.CartesianFrame)
+  KDivRhoTrUpwind3New2CAASKernel! = DivRhoTrUpwind3New2CAASKernel!(backend, groupTr)
+  KStencilBoundKernel! = StencilBoundKernel!(backend, groupL)
 
 # BoundaryValues
   @. @views U[:,:,BoundaryDoF,vPos] = FT(0)
@@ -376,7 +385,7 @@ function Fcn!(F,U,FE,Metric,Phys,Cache,Exchange,Global,Equation::Models.Equation
 ####
   Temp1 .= FT(0)
   KHyperViscKernel!(CacheF,U,DS,DW,dXdxI,J,M,Glob,ViscArgs...,ndrange=ndrangeB)
-  if ~HorLimit && NumTr > 0
+  if TrHV
     @views KHyperViscTracerKernel!(CacheTr[:,:,:,:],NumTr,UTr[:,:,:,:],Rho,DS,DW,dXdxI,J,M,Glob,ndrange=ndrangeB)
   end  
   if TkePos > 0
@@ -403,10 +412,13 @@ function Fcn!(F,U,FE,Metric,Phys,Cache,Exchange,Global,Equation::Models.Equation
   if HorLimit
     Parallels.ExchangeDataFRecvGPU!(q,Exchange)  
   end  
+  if HorLimit && HorLimitFused
+    KStencilBoundKernel!(qB,q,Stencil,NumTr,ndrange=ndrangeL)
+  end
   @views Parallels.ExchangeData3DSendGPU(Temp1[:,:,:,1:LenTemp1],Exchange)
 
   KHyperViscKernel!(CacheF,U,DS,DW,dXdxI_I,J_I,M,Glob_I,ViscArgs...,ndrange=ndrangeI)
-  if ~HorLimit && NumTr > 0
+  if TrHV
     @views KHyperViscTracerKernel!(CacheTr[:,:,:,:],NumTr,UTr[:,:,:,:],Rho,DS,DW,dXdxI_I,J_I,M,Glob_I,ndrange=ndrangeI)
   end  
   if TkePos > 0
@@ -432,7 +444,7 @@ function Fcn!(F,U,FE,Metric,Phys,Cache,Exchange,Global,Equation::Models.Equation
 ####
   F .= FT(0)
   KHyperViscKoeffKernel!(F,U,CacheF,DS,DW,dXdxI,J,M,Glob,KoeffCurl,KoeffGrad,KoeffDiv,ViscArgs...,ndrange=ndrangeB)
-  if ~HorLimit && NumTr > 0
+  if TrHV
     @views KHyperViscTracerKoeffKernel!(FTr[:,:,:,:],NumTr,CacheTr[:,:,:,:],Rho,DS,DW,dXdxI,J,M,Glob,
       KoeffDiv,ndrange=ndrangeB)
   end  
@@ -456,7 +468,9 @@ function Fcn!(F,U,FE,Metric,Phys,Cache,Exchange,Global,Equation::Models.Equation
   if State == "Dry" || State == "ShallowWater" || State == "Moist" ||
     State == "DryInternalEnergy" || State == "MoistInternalEnergy" ||
     State == "IceInternalEnergy"
-    if HorLimit  
+    if HorLimit && HorLimitFused
+      KDivRhoTrUpwind3New2CAASKernel!(F,NumV,NumTr,U,DS,dXdxI,J,M,Glob,dtau,ww,qB,ndrange=ndrangeB)
+    elseif HorLimit  
       KDivRhoThUpwind3Kernel!(F,U,DS,dXdxI,J,M,Glob,ndrange=ndrangeB)
       for iT = 1 : NumTr
         @views KDivRhoTrUpwind3LimKernel!(FTr[:,:,:,iT],UTr[:,:,:,iT],U,DS,
@@ -495,7 +509,7 @@ function Fcn!(F,U,FE,Metric,Phys,Cache,Exchange,Global,Equation::Models.Equation
   Parallels.ExchangeData3DSendGPU(F,Exchange)
 
   KHyperViscKoeffKernel!(F,U,CacheF,DS,DW,dXdxI_I,J_I,M,Glob_I,KoeffCurl,KoeffGrad,KoeffDiv,ViscArgs...,ndrange=ndrangeI)
-  if ~HorLimit && NumTr > 0
+  if TrHV
     @views KHyperViscTracerKoeffKernel!(FTr[:,:,:,:],NumTr,CacheTr[:,:,:,:],Rho,DS,DW,dXdxI_I,J_I,M,Glob_I,
       KoeffDiv,ndrange=ndrangeI)
   end  
@@ -523,7 +537,9 @@ function Fcn!(F,U,FE,Metric,Phys,Cache,Exchange,Global,Equation::Models.Equation
   if State == "Dry" || State == "ShallowWater" || State == "Moist" ||
     State == "DryInternalEnergy" || State == "MoistInternalEnergy" ||
     State == "IceInternalEnergy"
-    if HorLimit  
+    if HorLimit && HorLimitFused
+      @views KDivRhoTrUpwind3New2CAASKernel!(F,NumV,NumTr,U,DS,dXdxI_I,J_I,M,Glob_I,dtau,ww,qB[:,:,NBF+1:end,:],ndrange=ndrangeI)
+    elseif HorLimit  
       KDivRhoThUpwind3Kernel!(F,U,DS,dXdxI_I,J_I,M,Glob_I,ndrange=ndrangeI)
       for iT = 1 : NumTr
         @views KDivRhoTrUpwind3LimKernel!(FTr[:,:,:,iT],UTr[:,:,:,iT],U,DS,
@@ -560,37 +576,47 @@ function Fcn!(F,U,FE,Metric,Phys,Cache,Exchange,Global,Equation::Models.Equation
   Parallels.ExchangeData3DRecvGPU!(F,Exchange)
 
   if Global.Model.Turbulence
-    KV = Cache.KV
-    KTkeSourceKernel! = TkeSourceKernel!(backend, groupG)
-    KTkeSourceKernel!(Global.Model.TurbulenceSource,FTke2,view(KV,1,:,:),U,dz,ndrange=ndrangeG)
+    groupT = min(NumberThreadGPU, NDoF)
+    KTkeColumnKernel! = TkeColumnKernel!(backend, groupT)
+    SurfaceProd = Global.Model.SurfaceFluxMom
+    SurfaceHeat = Global.Model.SurfaceFlux
+    KTkeColumnKernel!(Global.Model.TurbulenceSource,FTke2,Cache.KV,view(Cache.DTke,1,:,:),U,p,
+      Global.SurfaceData.Data,dz,Metric.zP,FT(Phys.Grav),FT(Phys.Rd),FT(Phys.Cpd),
+      FT(Phys.Rv / Phys.Rd - 1),TkePos,Global.Model.RhoVPos,Global.Model.RhoCPos,
+      SurfaceProd,SurfaceHeat,ndrange=NDoF)
   end 
   if Global.Model.VerticalDiffusionMom
     KVerticalDiffusionMomentumKernel! = VerticalDiffusionMomentumKernel!(backend,groupG)
     KV = Cache.KV
-    KVerticalDiffusionMomentumKernel!(F,U,KV,dz,ndrange=ndrangeG)
+    KVerticalDiffusionMomentumKernel!(F,U,KV,dz,Metric.AreaV,M,ndrange=ndrangeG)
   end 
   if Global.Model.SurfaceFluxMom
     @views CM = Global.SurfaceData.Data[Surfaces.CMPos,:]
     KSurfaceFluxMomentumKernel! = SurfaceFluxMomentumKernel!(backend,groupS)
-    KSurfaceFluxMomentumKernel!(F,U,nSS,CM,dz,ndrange=ndrangeS)
+    KSurfaceFluxMomentumKernel!(F,U,nSS,CM,Global.LandUseData.DragFac,Metric.AreaV,M,ndrange=ndrangeS)
   end  
   if Global.Model.VerticalDiffusion
     KVerticalDiffusionScalarKernel! = VerticalDiffusionScalarKernel!(backend,groupG)
     KV = Cache.KV
     @views FTh = F[:,:,:,5]
     @views Th = U[:,:,:,5]
-    KVerticalDiffusionScalarKernel!(FTh,Th,Rho,KV,dz,ndrange=ndrangeG)
+    # --TracerOnly: no diffusion of theta (transport test of the tracers)
+    Global.Model.TracerOnly ||
+      KVerticalDiffusionScalarKernel!(FTh,Th,Rho,KV,dz,Metric.AreaV,M,ndrange=ndrangeG)
     if TkePos > 0
-      KVerticalDiffusionScalarKernel!(FTke,Tke,Rho,KV,dz,ndrange=ndrangeG)
+      KVerticalDiffusionScalarKernel!(FTke,Tke,Rho,KV,dz,Metric.AreaV,M,ndrange=ndrangeG)
     end  
     for iT = 1 : NumTr
-      @views KVerticalDiffusionScalarKernel!(FTr[:,:,:,iT],UTr[:,:,:,iT],Rho,KV,dz,ndrange=ndrangeG)
+      @views KVerticalDiffusionScalarKernel!(FTr[:,:,:,iT],UTr[:,:,:,iT],Rho,KV,dz,Metric.AreaV,M,ndrange=ndrangeG)
     end
   end
   if Global.Model.SurfaceFlux
     KSurfaceFluxScalarsKernel! = SurfaceFluxScalarsKernel!(backend,groupS)
     SurfaceFluxRhs! = Global.Model.SurfaceFluxRhs
-    KSurfaceFluxScalarsKernel!(SurfaceFluxRhs!,F,U,p,Global.SurfaceData.Data,dz,ndrange=ndrangeS)
+    Robin = Global.Model.SurfaceRobin
+    KSurfaceFluxScalarsKernel!(SurfaceFluxRhs!,Robin ? Global.Model.Eddy : nothing,F,U,p,
+      Global.SurfaceData.Data,dz,Metric.AreaV,M,Val(size(F,4)),Val(size(Global.SurfaceData.Data,1)),
+      Val(Robin),ndrange=ndrangeS)
   end
   if Global.Model.Forcing
     Sources.Forcing!(Force,F,U,Aux,FE,Metric,NumberThreadGPU)  
@@ -607,8 +633,11 @@ function Fcn!(F,U,FE,Metric,Phys,Cache,Exchange,Global,Equation::Models.Equation
   end
 
   if Global.Model.Damping
-    Sources.Damping!(Damp,F,U,Aux,FE,Metric,NumberThreadGPU)  
+    Sources.Damping!(Damp,F,U,Aux,FE,Metric,NumberThreadGPU;IzStart=Global.Model.DampIzStart)
   end  
+  if Global.Model.LateralBC !== nothing
+    OpenBoundary!(F,U,p,Global.Model.LateralBC,NumberThreadGPU)
+  end
   ProjectTangential!(F,Metric,Global,Frame)
 end
 

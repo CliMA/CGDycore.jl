@@ -1056,6 +1056,88 @@ to $2\cdot10^{-13}$ and $u$, $v$ to $10^{-11}$; after ten days the
 difference has grown to $5\cdot10^{-7}$ by the baroclinic instability.
 
 %==============================================================================
+\section{Vertical diffusion and surface fluxes}
+\label{sec:diffusion}
+%==============================================================================
+
+The parameterizations (surface layer, eddy diffusivity, TKE closure) are
+described in \code{Physics.tex}; this section gives their discretization in
+CGSEM. All terms are fluxes through the layer interfaces times the interface
+area, assembled like every other term \eqref{eq:dss}: the flux is added to
+the two layers of an interface and divided by their assembled masses.
+
+\paragraph{Interface areas.}
+With $|\Jm^3|^{(K)}_{e,ij,k} = |J\nabla\xi_3|$ at the bottom ($K=1$) and the
+top ($K=2$) of layer $k$, the assembled interface areas are
+\begin{equation}
+  A_{g,k+1/2} = \sum_{(e,i,j)\mapsto g}\tfrac12\bigl(|\Jm^3|^{(2)}_{e,ij,k} + |\Jm^3|^{(1)}_{e,ij,k+1}\bigr),
+  \qquad
+  A_{g,1/2} = \sum |\Jm^3|^{(1)}_{e,ij,1},\quad
+  A_{g,N_z+1/2} = \sum |\Jm^3|^{(2)}_{e,ij,N_z}
+\end{equation}
+(\code{AreaVCGKernel!}, array \code{Metric.AreaV[k,g]}, computed once in
+\code{MassMatrix!} with the same assembly and exchange as $M^{(K)}$, and
+like $M$ without the weights $\omega_i\omega_j$). For a flat layer
+$A_{g,k+1/2}/M_{g,k} = 1/\Delta z_k$; over orography and on the sphere the
+area factor and the inclination of the interfaces are contained.
+
+\paragraph{Scalars.}
+For $q = \theta$, the tracers and $e$ (\code{VerticalDiffusionScalarKernel!})
+\begin{equation}
+  \mathcal{D}_{k+1/2} = (\rho K)_{k+1/2}\,
+    \frac{2\,(q_{k+1} - q_k)}{\Delta z_k + \Delta z_{k+1}}\,A_{g,k+1/2},\qquad
+  F^{\rho q}_k \mathrel{+}= \frac{\mathcal{D}_{k+1/2}}{M_{g,k}},\quad
+  F^{\rho q}_{k+1} \mathrel{-}= \frac{\mathcal{D}_{k+1/2}}{M_{g,k+1}},
+\end{equation}
+with no flux at the top. The column sum $\sum_k M_{g,k}\,F^{\rho q}_k$ of
+the interior fluxes vanishes.
+
+\paragraph{Momentum.}
+The horizontal velocity is diffused with the same fluxes
+(\code{VerticalDiffusionMomentumKernel!}),
+$F^u_k \mathrel{+}= \mathcal{D}^u_{k+1/2}/(M_{g,k}\rho_k)$ and
+$F^u_{k+1} \mathrel{-}= \mathcal{D}^u_{k+1/2}/(M_{g,k+1}\rho_{k+1})$,
+since $u$ and $v$, not the momentum, are the prognostic variables.
+
+\paragraph{Surface fluxes.}
+The surface fluxes are the fluxes through the lower interface,
+\begin{equation}
+  F^{\rho q}_1 \mathrel{+}= \frac{A_{g,1/2}}{M_{g,1}}\,F_S^{\rho q},\qquad
+  F^{u}_1 \mathrel{+}= -\,\frac{A_{g,1/2}}{M_{g,1}}\,f_D\,C_M U_a\,u_t
+\end{equation}
+(\code{SurfaceFluxScalarsKernel!}, \code{SurfaceFluxMomentumKernel!}),
+with the part $u_t$ of the lowest-layer velocity tangential to the surface
+normal $\bm n_S$. The scalar fluxes come from \code{Model.SurfaceFluxRhs},
+which returns $F_S/\Delta z_1$, hence the factor
+$\Delta z_1 A_{g,1/2}/M_{g,1}$ in the code. This replaces the earlier form
+$F_S/\Delta z_1$, which ignored the area factor and the inclination of the
+surface.
+
+\paragraph{Eddy diffusivity.}
+$\rho K$ is stored on the interfaces (\code{KV[1,k,g]} for $k+\tfrac12$).
+\code{EddyCoefficientKernel!} evaluates \code{Model.Eddy} with the state
+of layer $k$, the interface pressure and $\Delta z_1$; the TKE closure
+(\code{TkeColumnKernel!}) computes $K$ on the interfaces from the
+differences of the neighbouring layers and the source per layer.
+
+\paragraph{Implicit treatment.}
+With \code{--JacVerticalDiffusion=true} the vertical diffusion is part of
+the approximate Jacobian (Section~\ref{sec:jac}). \code{JacTransportKernel!}
+assembles the tridiagonal matrices with the coefficients
+$K^\pm = 2(\rho K)_{k\pm1/2}A_{g,k\pm1/2}/((\Delta z_k+\Delta z_{k\pm1})M_{g,k})$,
+for the scalars with $1/\rho$ of the neighbour (\code{JDiff}) and for the
+velocity with $1/\rho_k$ (\code{JDiffMom}); the drag
+$f_D C_M U_a A_{g,1/2}/M_{g,1}$ (\code{JacDragKernel!}, \code{JDrag}) and
+the TKE sink (\code{JDiss}) are on the diagonal, and
+\code{SchurSolveDiffKernel!} solves all components with the Thomas
+algorithm before the acoustic Schur solve. The column sums of
+$M\,\code{JDiff}$ vanish, so the solve conserves the tracer mass. Open:
+the scalar Jacobian freezes $\rho$ ($J_D = LR^{-1}$); principle~5 in
+\code{Physics.tex} shows that the missing term $-\phi\,\delta\rho$ makes
+the W-method unstable on thin layers in DGSEM. The surface heat and
+moisture fluxes are explicit.
+
+%==============================================================================
 \section{Time integration}
 %==============================================================================
 
@@ -1151,9 +1233,9 @@ substitution $k_\rho = \gamma\Delta t\,(r_\rho + J_{\rho w}k_w)$,
 $k_{\rho\theta} = \gamma\Delta t\,(r_{\rho\theta} + J_{\rho\theta w}k_w)$
 and $k_{u,v,q} = \gamma\Delta t\,r_{u,v,q}$. The tridiagonal matrix is
 assembled in the first solve of a step (flag \code{CompTri}) and reused in the
-later stages, since $\gamma$ is the same for all stages. Optionally the vertical diffusion of the scalars
-is also treated implicitly by an extra tridiagonal solve per tracer
-(\code{SchurSolveTriDiffKernel!}).
+later stages, since $\gamma$ is the same for all stages. Optionally the vertical diffusion is also
+treated implicitly by a tridiagonal solve per component before the Schur
+solve (Section~\ref{sec:diffusion}).
 
 %==============================================================================
 \section{Comparison with HOMME and ClimaCore}

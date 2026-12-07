@@ -30,5 +30,7 @@ include("GradPressureKernel.jl")
 include("CartesianFrameKernel.jl")
 include("Cache.jl")
 include("HyperViscosity.jl")
+include("LateralBoundary.jl")
+include("Condensation.jl")
 
 end

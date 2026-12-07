@@ -22,17 +22,29 @@ function PressureExner!(Aux,U,NodeS,NodeE,Model,Phys,Form,NumberThreadGPU)
   group = (NumberThreadGPU)
   ndrange = (MNz * (NodeE - NodeS + 1))
   KPressureExnerKernel! = PressureExnerKernel!(backend,group)
-  KPressureExnerKernel!(AuxV,UV,Model.Pressure,MNz*(NodeS-1),ExnerPos,Rdp0,ex,ndrange=ndrange)
+  KPressureExnerKernel!(AuxV,UV,Model.Pressure,MNz*(NodeS-1),ExnerPos,Rdp0,ex,
+    Model.RhoVPos,Model.RhoCPos,Model.TAuxPos,Val(Model.State == "Moist"),ndrange=ndrange)
 end
 
-@kernel inbounds = true function PressureExnerKernel!(Aux,@Const(U),Pressure,Off,ExnerPos,Rdp0,ex)
+# Moist: pressure and temperature (at TAuxPos) of the moist pressure law (Models.MoistDG)
+@kernel inbounds = true function PressureExnerKernel!(Aux,@Const(U),Pressure,Off,ExnerPos,Rdp0,ex,
+  RhoVPos,RhoCPos,TAuxPos,::Val{MOIST}) where {MOIST}
   I, = @index(Global, NTuple)
 
   N = @uniform @ndrange()[1]
 
   if I <= N
     RhoTh = U[Off+I,5]
-    Aux[Off+I,1] = Pressure(RhoTh)
+    if MOIST
+      RhoC = RhoCPos > 0 ? U[Off+I,RhoCPos] : eltype(U)(0)
+      p, T = Pressure(U[Off+I,1],RhoTh,U[Off+I,RhoVPos],RhoC)
+      Aux[Off+I,1] = p
+      if TAuxPos > 0
+        Aux[Off+I,TAuxPos] = T
+      end
+    else
+      Aux[Off+I,1] = Pressure(RhoTh)
+    end
     if ExnerPos > 0
       Aux[Off+I,ExnerPos] = (Rdp0 * RhoTh)^ex
     end
@@ -57,7 +69,8 @@ function FcnSplit!(F,U,DG,Metric,Phys,CacheAux,Exchange,Global)
   Nz = Grid.nz
   NumberThreadGPU = Global.ParallelCom.NumberThreadGPU
   Proc = Global.ParallelCom.Proc
-  NV = Model.NumV
+  # dynamic variables and tracers, the kernels treat the positions 6:NV as tracers
+  NV = Model.NumV + Model.NumTr
   NAUX = Model.NumAux
   @views UI = U[:,:,1:DG.NumI,:]
   @views Aux = CacheAux.Aux
@@ -77,6 +90,10 @@ function FcnSplit!(F,U,DG,Metric,Phys,CacheAux,Exchange,Global)
   PressureExner!(Aux,U,DG.NumI+1,DG.NumG,Model,Phys,Form,NumberThreadGPU)
 
   RiemannNonLinH(Model.RiemannSolver,F,U,Aux,CacheAux,DG,Metric,Grid,NumberThreadGPU,NV,NAUX)
+
+  # boundary layer in flux form (surface fluxes at the bottom face, vertical diffusion, TKE), like
+  # the interface fluxes before the division by the mass matrix
+  SurfaceFluxDG!(F,UI,Aux,CacheAux.KV,CacheAux.DTke,DG,Metric,Phys,Global)
 
   ScaleMassMatrix!(F,DG,Metric,Grid,NumberThreadGPU,NV)
   if Model.Coriolis

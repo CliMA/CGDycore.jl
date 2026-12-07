@@ -191,6 +191,11 @@ function parse_commandline()
     arg_type = Bool
     default = false
 
+    "--HorLimitType"
+    help = "Horizontal limiter: Secant (iterative mass fixer), CAAS (clip and assured sum, one kernel with rho and rhotheta), CAASSplit (CAAS, one kernel per tracer)"
+    arg_type = String
+    default = "Secant"
+
     "--Upwind"
     help = "Vertical differencing"
     arg_type = Bool
@@ -213,6 +218,11 @@ function parse_commandline()
 
     "--StrideDamp"
     help = "Vertical extent [m]  for Rayleigh damping"
+    arg_type = Float64
+    default = 0.0
+
+    "--RelaxH"
+    help = "Relaxation parameter [1/s] for Rayleigh damping of the horizontal wind in the damping layer"
     arg_type = Float64
     default = 0.0
 
@@ -271,8 +281,13 @@ function parse_commandline()
     arg_type = Bool
     default = false
 
+    "--CondRelaxTime"
+    help = "Relaxation time [s] of the saturation adjustment (TypeMicrophysics Adjustment), at most dtau gives the full adjustment"
+    arg_type = Float64
+    default = 0.0
+
     "--TypeMicrophysics"
-    help = "TypeMicrophysics"
+    help = "TypeMicrophysics (SimpleMicrophysicsPot, SimpleMicrophysicsIE, OneMomentMicrophysicsMoistEquil, Adjustment: saturation adjustment with immediate fall-out after every step)"
     arg_type = String
     default = ""
 
@@ -331,13 +346,68 @@ function parse_commandline()
     arg_type = Bool
     default = false
 
+    "--TracerOnly"
+    help = "Surface flux and vertical diffusion only for the tracers (no sensible heat flux, no diffusion of theta), test of the transport"
+    arg_type = Bool
+    default = false
+
+    "--SurfaceRobin"
+    help = "Scalar surface fluxes as Robin condition at z = 0, -K dphi/dz(0) = C|v_a| (phi_S - phi(0)): DG with the surface node, CG with the half-cell series resistance"
+    arg_type = Bool
+    default = false
+
     "--SurfaceScheme"
-    help = "Surface scheme"
+    help = "Surface scheme (MOST, Bulk: Reed and Jablonowski 2012 coefficients and K profile)"
     arg_type = String
     default = "MOST"
 
+    "--EddyZa"
+    help = "z_a [m] of K = C|v_S| z_a (Bulk and Simple eddy scheme), the same in all models and orders; 0: from the discretization (CG dz_1/2, DG J_1 w_1/A of the surface node)"
+    arg_type = Float64
+    default = 50.0
+
+    "--EddyScheme"
+    help = "Eddy diffusivity without TKE and KConst: Bulk (Reed and Jablonowski 2012 K profile), Simple; default: Bulk with SurfaceScheme Bulk, else Simple"
+    arg_type = String
+    default = ""
+
+    "--LandClass"
+    help = "Land class of all columns: 1 land (roughness z0M, z0H), 2 sea (Charnock roughness)"
+    arg_type = Int
+    default = 2
+
+    "--z0M"
+    help = "Roughness length for momentum [m]"
+    arg_type = Float64
+    default = 0.01
+
+    "--z0H"
+    help = "Roughness length for heat [m]"
+    arg_type = Float64
+    default = 0.01
+
+    "--MixingLength"
+    help = "Asymptotic mixing length (Blackadar) of the TKE closure [m]"
+    arg_type = Float64
+    default = 100.0
+
+    "--BulkCE"
+    help = "Bulk transfer coefficient C_E = C_H of SurfaceScheme Bulk (RJ12 1.1e-3, TJ16 4.4e-3)"
+    arg_type = Float64
+    default = 1.1e-3
+
+    "--Gustiness"
+    help = "Gustiness velocity u_g in the MOST wind speed U_a = sqrt(|v|^2 + u_g^2) [m/s]"
+    arg_type = Float64
+    default = 0.0
+
+    "--KConst"
+    help = "Constant eddy diffusivity [m^2/s] instead of the simple boundary-layer scheme (0: off)"
+    arg_type = Float64
+    default = 0.0
+
     "--BoundaryWE"
-    help = "Boundary type in west east direction"
+    help = "Boundary type in west east direction (Period, Open: inflow west, outflow east, Cartesian CGSEM only)"
     arg_type = String
     default = ""
 
@@ -452,9 +522,19 @@ function parse_commandline()
     default = false
 
     "--StretchType"
-    help = "Type of grid stretching, ICON, Exp "
+    help = "Type of grid stretching, ICON, Exp, Geom"
     arg_type = String
     default = ""
+
+    "--dzBottom"
+    help = "Lowest layer thickness [m] for StretchType Exp and Geom"
+    arg_type = Float64
+    default = 30.0
+
+    "--dzTop"
+    help = "Top (Exp) or maximum (Geom) layer thickness [m]"
+    arg_type = Float64
+    default = 1500.0
 
     "--AdaptGridType"
     help = "Type of boundary following coordinate"
@@ -657,6 +737,16 @@ function parse_commandline()
      help = "Start statistics"
      arg_type = Int
      default = -1
+
+    "--ZonalMeanHours"
+     help = "Sampling interval [h] of the zonal means from StartAverageDays on (0: off)"
+     arg_type = Float64
+     default = 0.0
+
+    "--WaterBudgetHours"
+     help = "Sampling interval [h] of the global water budget from the start (0: off)"
+     arg_type = Float64
+     default = 0.0
 
     "--Flat"
      help = "Output as sphere or cube"

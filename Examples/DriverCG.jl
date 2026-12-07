@@ -1,6 +1,6 @@
 import CGDycore:
   Parameters, Thermodynamics, Examples, Sources, Parallels, Models, Grids, Surfaces,  Outputs, Integration,  
-    FiniteElements, CGSEM, DyCore, IMEXRosenbrock
+    FiniteElements, CGSEM, DyCore, IMEXRosenbrock, Statistics
 using MPI
 using Base
 using CUDA
@@ -36,10 +36,12 @@ NumV = parsed_args["NumV"]
 NumTr = parsed_args["NumTr"]
 NumAux = parsed_args["NumAux"]
 HorLimit = parsed_args["HorLimit"]
+HorLimitType = parsed_args["HorLimitType"]
 Upwind = parsed_args["Upwind"]
 Damping = parsed_args["Damping"]
 Relax = parsed_args["Relax"]
 StrideDamp = parsed_args["StrideDamp"]
+RelaxH = parsed_args["RelaxH"]
 Forcing = parsed_args["Forcing"]
 BoundaryWE = parsed_args["BoundaryWE"]
 BoundarySN = parsed_args["BoundarySN"]
@@ -55,6 +57,7 @@ Microphysics = parsed_args["Microphysics"]
 Sedimentation = parsed_args["Sedimentation"]
 TypeMicrophysics = parsed_args["TypeMicrophysics"]
 RelCloud = parsed_args["RelCloud"]
+CondRelaxTime = parsed_args["CondRelaxTime"]
 Rain = parsed_args["Rain"]
 #Orography
 TopoS = parsed_args["TopoS"]
@@ -90,6 +93,17 @@ VerticalDiffusionMom = parsed_args["VerticalDiffusionMom"]
 SurfaceFlux = parsed_args["SurfaceFlux"]
 SurfaceFluxMom = parsed_args["SurfaceFluxMom"]
 SurfaceScheme = parsed_args["SurfaceScheme"]
+EddyScheme = parsed_args["EddyScheme"] == "" ? (SurfaceScheme == "Bulk" ? "Bulk" : "Simple") :
+  parsed_args["EddyScheme"]
+LandClass = parsed_args["LandClass"]
+z0M = parsed_args["z0M"]
+z0H = parsed_args["z0H"]
+MixingLength = parsed_args["MixingLength"]
+Gustiness = parsed_args["Gustiness"]
+BulkCE = parsed_args["BulkCE"]
+KConst = parsed_args["KConst"]
+dzBottom = parsed_args["dzBottom"]
+dzTop = parsed_args["dzTop"]
 # Grid
 nx = parsed_args["nx"]
 ny = parsed_args["ny"]
@@ -187,6 +201,10 @@ end
 
 
 Param = Examples.Parameters(FTB,Problem)
+# override problem parameters, e.g. CGPARAM="uAmp=5,zc=1000"
+if haskey(ENV,"CGPARAM")
+  Param = Examples.SetParameters(Param,ENV["CGPARAM"])
+end
 
 KernelAbstractions.synchronize(backend)
 
@@ -245,6 +263,7 @@ Model.pAuxPos  = pAuxPos
 Model.GPAuxPos  = GPAuxPos
 Model.ModelType = ModelType
 Model.HorLimit = HorLimit
+Model.HorLimitType = HorLimitType
 Model.Upwind = Upwind
 Model.Damping = Damping
 Model.StrideDamp = StrideDamp
@@ -266,10 +285,14 @@ Model.Rain = Rain
 Model.Source = Source
 Model.SurfaceFlux = SurfaceFlux
 Model.SurfaceFluxMom = SurfaceFluxMom
+Model.SurfaceRobin = parsed_args["SurfaceRobin"]
+Model.TracerOnly = parsed_args["TracerOnly"]
 Model.Thermo = Thermo
 Model.Curl = Curl
 Model.Stretch = Stretch
 Model.StretchType = StretchType
+Model.dzBottom = dzBottom
+Model.dzTop = dzTop
 Model.State = State
 Model.ModelType = ModelType
 Model.MetricType = FiniteElements.MetricDifferentiation(MetricType,FiniteElements.SingleDifferentiation())
@@ -331,6 +354,12 @@ if GridForm == "Cartesian"
               P3=P3,
               P4=P4,
               )
+  if BoundaryWE == "Open"
+    # one ghost element column east of the outflow x0 + Lx, see CGSEM.OpenBoundary
+    xOut = x0 + Lx
+    Lx = Lx * (nx + 1) / nx
+    nx = nx + 1
+  end
   Grid, CellToProc = Grids.InitGridCart(backend,FTB,OrdPoly,nx,ny,Lx,Ly,x0,y0,Boundary,nz,Model,ParallelCom)
 else  
   ns=50
@@ -347,8 +376,9 @@ end
 
 
 #Topography
-if TopoS == "AgnesiHill"
-  TopoProfile = Examples.AgnesiHill()()
+if TopoS == "AgnesiHill" || TopoS == "AgnesiCartX"
+  # Witch of Agnesi in x: centre P1, half width P2, height P3
+  TopoProfile = Examples.AgnesiHill{FTB}(x0C=FTB(P1),aC=FTB(P2),hC=FTB(P3))()
 elseif TopoS == "SchaerHill"
   TopoProfile = Examples.SchaerHill()()
 elseif TopoS == "BaroWaveHill"
@@ -362,6 +392,11 @@ elseif TopoS == "VortexHillSphere"
 else
   TopoProfile = Examples.Flat()()  
 end  
+if GridForm == "Cartesian" && BoundaryWE == "Open"
+  # topography mirrored at the outflow in the ghost elements, like the data
+  TopoProfileIn = TopoProfile
+  TopoProfile = X -> X[1] > xOut ? TopoProfileIn([2 * xOut - X[1],X[2],X[3]]) : TopoProfileIn(X)
+end
 
 Grid.AdaptGrid = Grids.AdaptGrid(FTB,AdaptGridType,FTB(H))
 
@@ -387,8 +422,14 @@ U = Examples.InitialConditions(backend,FTB,CG,Metric,Exchange,Phys,Global,Model.
 
 if Forcing
   pAuxPos > 0 || error("Forcing needs the pressure in the auxiliary fields, set pAuxPos=1")
-  Model.Force = Sources.HeldSuarezDryForcing()(Param,Model.RhoPos,Model.uPos,Model.vPos,
+  # moist Held-Suarez: the forcing of Thatcher and Jablonowski (2016) from InitialProfile! with the
+  # temperature of the moist pressure law (Aux[2]), as in DriverDG; the dry forcing would relax
+  # the virtual temperature p / (rho Rd)
+  if !((Problem == "HeldSuarezMoistSphere" || Problem == "HeldSuarezMoistSphereOro" ||
+    Problem == "HeldSuarezMoistCart") && State == "Moist")
+    Model.Force = Sources.HeldSuarezDryForcing()(Param,Model.RhoPos,Model.uPos,Model.vPos,
       Model.wPos,Model.RhoThPos,Model.pAuxPos,Examples.VelocityS())
+  end
 end
 
 #Coriolis, in the Cartesian velocity frame as Cartesian vectors
@@ -481,7 +522,11 @@ else
 end
 
 #Microphysics
-if Microphysics
+if Microphysics && TypeMicrophysics == "Adjustment"
+  # saturation adjustment after every step instead of a tendency, see CGSEM.Condensation
+  Model.Microphysics = false
+  Model.Condensation = CGSEM.Condensation(backend,FTB,CG.NumG,Phys,dtau;TauR=CondRelaxTime)
+elseif Microphysics
   if TypeMicrophysics == "SimpleMicrophysicsPot"
     MicrophysicsSource  = Models.SimpleMicrophysicsPot()(Phys,Model.RhoPos,Model.RhoThPos,
       Model.RhoVPos,Model.RhoCPos,Model.RelCloud,Model.Rain)
@@ -499,16 +544,31 @@ if Microphysics
     Model.MicrophysicsSource = MicrophysicsSource
     Model.SedimentationSource = SedimentationSource
   else
-    error("TypeMicrophysics = $TypeMicrophysics is not available, choose SimpleMicrophysicsPot, SimpleMicrophysicsIE or OneMomentMicrophysicsMoistEquil")
+    error("TypeMicrophysics = $TypeMicrophysics is not available, choose SimpleMicrophysicsPot, SimpleMicrophysicsIE, OneMomentMicrophysicsMoistEquil or Adjustment")
   end
 end
 
+if BoundaryWE == "Open"
+  Model.LateralBC = CGSEM.OpenBoundary(backend,CG,Metric,U,xOut)
+end
+
 # Surface flux
-if Model.SurfaceFlux
+if Model.SurfaceFlux || Model.SurfaceFluxMom || Model.VerticalDiffusion || Model.VerticalDiffusionMom
 # SurfaceValues
   Global.SurfaceData = Surfaces.SurfaceData{FTB}(backend,CG.NumG)
-  Global.LandUseData = Surfaces.LandUseData{FTB}(backend,CG.NumG)
-  @. Global.LandUseData.LandClass = 2 # Need more Oswald
+  Global.LandUseData = Surfaces.LandUseData{FTB}(backend,CG.NumG;z0M=z0M,z0H=z0H)
+  @. Global.LandUseData.LandClass = LandClass
+  if Problem == "RotorCart"
+    # free slip upstream of DragX0, linear transition to no slip at DragX1
+    # x of the lowest node of every column (Metric.xS holds lon/lat)
+    XH = Array(Metric.X)
+    GlobH = Array(CG.Glob)
+    DragFacH = ones(FTB,CG.NumG)
+    for IF in axes(GlobH,2), ID in axes(GlobH,1)
+      DragFacH[GlobH[ID,IF]] = clamp((XH[ID,1,1,1,IF] - Param.DragX0) / (Param.DragX1 - Param.DragX0), 0, 1)
+    end
+    copyto!(Global.LandUseData.DragFac, DragFacH)
+  end
   if Problem == "HeldSuarezMoistSphere" || Problem == "BaroWaveMoistSphere" || Problem == "FriersonSphere"
     SurfaceValues = Surfaces.HeldSuarezMoistSurface()(Phys,Param,Model.uPos,Model.vPos,Model.wPos)  
     Model.SurfaceValues = SurfaceValues
@@ -520,18 +580,27 @@ end
 # SurfaceFlux
 if Model.SurfaceFlux || Model.VerticalDiffusion || Model.SurfaceFluxMom || Model.VerticalDiffusionMom
   if SurfaceScheme == ""
-    error("SurfaceFlux, VerticalDiffusion, SurfaceFluxMom or VerticalDiffusionMom need a SurfaceScheme, choose MOST")
+    error("SurfaceFlux, VerticalDiffusion, SurfaceFluxMom or VerticalDiffusionMom need a SurfaceScheme, choose MOST or Bulk")
   elseif SurfaceScheme == "MOST"
     @show "SurfaceScheme MOST"
-    SurfaceFluxValues = Surfaces.MOSurfaceFlux()(Surfaces.Businger(),Phys,Model.RhoPos,Model.uPos,
-      Model.vPos,Model.wPos,Model.RhoThPos,Global.LandUseData.z0M,Global.LandUseData.z0H)
+    SurfaceFluxValues = Surfaces.MOSurfaceFlux()(Surfaces.Businger{FTB}(),Phys,Model.RhoPos,Model.uPos,
+      Model.vPos,Model.wPos,Model.RhoThPos,Global.LandUseData.z0M,Global.LandUseData.z0H;
+      Gustiness=FTB(Gustiness))
     Model.SurfaceFluxValues = SurfaceFluxValues
+  elseif SurfaceScheme == "Bulk"
+    Model.SurfaceFluxValues = Surfaces.BulkSurfaceFlux()(Model.uPos,Model.vPos,Model.wPos;CE=BulkCE)
   end
 end
 if Model.SurfaceFlux
-  if RhoVPos > 0  
+  if RhoVPos > 0 && Model.TracerOnly
+    # only the tracer at RhoVPos gets the surface flux (transport test)
+    Model.SurfaceFluxRhs = Surfaces.SurfaceFluxTracer(Model.RhoVPos)
+  elseif RhoVPos > 0 && State == "Moist"
     Model.SurfaceFluxRhs = Surfaces.SurfaceFlux(Phys,Param,Model.RhoThPos,Model.RhoPos,Model.RhoVPos)
-  else  
+  elseif RhoVPos > 0
+    # dry state with RhoVPos: passive tracer at RhoVPos (no feedback on mass and theta)
+    Model.SurfaceFluxRhs = Surfaces.SurfaceFluxPassive(Phys,Param,Model.RhoThPos,Model.RhoPos,Model.RhoVPos)
+  else
     Model.SurfaceFluxRhs = Surfaces.SurfaceFlux(Phys,Param,Model.RhoThPos,Model.RhoPos)
   end  
 end
@@ -539,22 +608,27 @@ end
 #Vertical Diffusion
 if Model.VerticalDiffusion || Model.VerticalDiffusionMom
   if Model.Turbulence
+    # the TKE kernel writes the eddy diffusivity itself
     Model.Eddy = Surfaces.TkeKoefficient()(Param,Phys,Model.TkePos,Model.RhoPos)
+  elseif KConst > 0
+    Model.Eddy = Surfaces.ConstKoefficient()(KConst)
+  elseif EddyScheme == "Bulk"
+    Model.Eddy = Surfaces.BulkKoefficient()(Param,Phys,parsed_args["EddyZa"])
   else
-    Model.Eddy = Surfaces.SimpleKoefficient()(Param,Phys)
+    Model.Eddy = Surfaces.SimpleKoefficient()(Param,Phys,parsed_args["EddyZa"])
   end
 end
 
 #Turbulence
 if Model.Turbulence
-  Model.TurbulenceSource = Models.TKEModel()(Param,Phys,Model.RhoPos,Model.uPos,
-    Model.vPos,Model.RhoThPos,Model.TkePos)
+  Model.TurbulenceSource = Models.TKEModel{FTB}(LMax=FTB(MixingLength))
 end
 # Damping
 if Damping
   Damp = Sources.DampingW()(FTB(H),FTB(StrideDamp),FTB(Relax),
-    Model.uPos,Model.vPos,Model.wPos,VelForm,Grid.Form)
+    Model.uPos,Model.vPos,Model.wPos,VelForm,Grid.Form;RelaxH=FTB(RelaxH))
   Model.Damp = Damp
+  Model.DampIzStart = Sources.DampingIzStart(Metric.zP,H,StrideDamp)
 end  
 
 CGSEM.CheckVelocityFrame(Model,Model.VelocityFrame)
@@ -634,6 +708,14 @@ else
   Global.Output.OrdPrint = OrdPrint
 end 
 Global.Output.vtkFileName = vtkFileName
+if parsed_args["ZonalMeanHours"] > 0
+  Model.ZonalMean = Statistics.ZonalMeanStruct(Metric,nz,parsed_args["ZonalMeanHours"],
+    parsed_args["StartAverageDays"],vtkFileName * "_zonal")
+end
+if parsed_args["WaterBudgetHours"] > 0
+  Model.WaterBudget = Statistics.WaterBudgetStruct(Metric,nz,parsed_args["WaterBudgetHours"],
+    vtkFileName * "_budget.txt")
+end
 Global.Output.OutputType = OutputType
 Global.Output.OutputCompression = OutputCompression
 Global.vtkCache = Outputs.vtkStruct{FTB}(backend,Global.Output.OrdPrint,Global.Output.OrdPrintZ,Trans,CG,Metric,Global)

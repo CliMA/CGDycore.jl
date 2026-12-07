@@ -10,6 +10,7 @@ import ..Surfaces
 import ..Grids
 import ..Sources
 import ..FiniteElements
+import ..CGSEM
 
 using StaticArrays
 using SparseArrays
@@ -43,5 +44,7 @@ include("FcnLin.jl")
 include("Orography.jl")
 include("GeoPot.jl")
 include("Cache.jl")
+include("Condensation.jl")
+include("BoundaryLayer.jl")
 
 end

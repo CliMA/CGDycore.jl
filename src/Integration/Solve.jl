@@ -9,8 +9,21 @@ CallFcn!(Fcn,F,U,FE::FiniteElements.CGElement,Metric,Phys,Aux,Exchange,Global,Ve
 # is projected onto the tangent plane. The tendencies are tangential, but the rounding of the
 # state update (each Cartesian component separately) has the same sign step by step in a
 # nearly steady flow, so that n . uh grows linearly (2e-3 m/s in two days in Float32).
-ProjectState!(U,FE::FiniteElements.CGElement,Metric,Global) =
+# Open lateral boundaries: the inflow values are reset after every step as well.
+# Large-scale condensation as saturation adjustment (--TypeMicrophysics="Adjustment").
+# DGSEM: Zhang-Shu limiter of the tracers (--HorLimit=true)
+# and the saturation adjustment.
+function ProjectState!(U,FE::FiniteElements.CGElement,Metric,Global)
   CGSEM.ProjectTangential!(U,Metric,Global,Global.Model.VelocityFrame)
+  CGSEM.OpenBoundaryReset!(U,Global.Model.LateralBC,Global.ParallelCom.NumberThreadGPU)
+  CGSEM.CondensationAdjust!(U,Metric,Global,Global.Model.Condensation)
+end
+function ProjectState!(U,FE::FiniteElements.DGElement,Metric,Global)
+  if Global.Model.HorLimit
+    DGSEM.PositivityLimiter!(U,Metric,FE,Global)
+  end
+  DGSEM.CondensationAdjust!(U,Metric,FE,Global,Global.Model.Condensation)
+end
 ProjectState!(U,FE,Metric,Global) = nothing
 
 CallJac!(Jac,U,fac,FE::FiniteElements.DGElement,Metric,Phys,Aux,JCache,Global,VelForm) =

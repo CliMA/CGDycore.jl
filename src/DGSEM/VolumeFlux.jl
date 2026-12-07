@@ -39,7 +39,21 @@ Formulation(ModelType::String) =
   ModelType == "VectorInvariant" ? VectorInvariantForm() : ConservativeForm()
 
 @inline PrimScale(::ConservativeForm, iv, invRho) = invRho
-@inline PrimScale(::VectorInvariantForm, iv, invRho) = iv == 5 ? invRho : one(invRho)
+@inline PrimScale(::VectorInvariantForm, iv, invRho) = iv >= 5 ? invRho : one(invRho)
+
+# Tracers rho q_i at the positions 6:NV of the state: the two-point flux of rho q_i is the
+# density flux times the arithmetic mean of q_i, as rho theta in KennedyGruberGrav. A flux
+# with q_i = 1 is the density flux (free-stream preservation), with q_i = theta the flux of
+# rho theta of KennedyGruberGrav. The flux functions return the five dynamic components,
+# TracerFlux appends the tracers (the antisymmetric part of the density flux is zero).
+@inline function TracerFlux(F::SVector{5}, VL, VR, ::Val{NV}) where {NV}
+  NV == 5 && return F
+  FT = eltype(F)
+  return SVector{NV}(ntuple(iv -> iv <= 5 ? F[iv] : F[1] * FT(0.5) * (VL[iv] + VR[iv]), Val(NV)))
+end
+
+@inline TracerFlux(SA::Tuple, VL, VR, ::Val{NV}) where {NV} =
+  (TracerFlux(SA[1], VL, VR, Val(NV)), TracerFlux(SA[2], VL, VR, Val(NV)))
 
 @inline function contravariant_velocity(VL, VR, mL, mR)
   FT = eltype(VL)
