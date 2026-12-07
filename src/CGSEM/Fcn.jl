@@ -588,30 +588,35 @@ function Fcn!(F,U,FE,Metric,Phys,Cache,Exchange,Global,Equation::Models.Equation
   if Global.Model.VerticalDiffusionMom
     KVerticalDiffusionMomentumKernel! = VerticalDiffusionMomentumKernel!(backend,groupG)
     KV = Cache.KV
-    KVerticalDiffusionMomentumKernel!(F,U,KV,dz,ndrange=ndrangeG)
+    KVerticalDiffusionMomentumKernel!(F,U,KV,dz,Metric.AreaV,M,ndrange=ndrangeG)
   end 
   if Global.Model.SurfaceFluxMom
     @views CM = Global.SurfaceData.Data[Surfaces.CMPos,:]
     KSurfaceFluxMomentumKernel! = SurfaceFluxMomentumKernel!(backend,groupS)
-    KSurfaceFluxMomentumKernel!(F,U,nSS,CM,Global.LandUseData.DragFac,dz,ndrange=ndrangeS)
+    KSurfaceFluxMomentumKernel!(F,U,nSS,CM,Global.LandUseData.DragFac,Metric.AreaV,M,ndrange=ndrangeS)
   end  
   if Global.Model.VerticalDiffusion
     KVerticalDiffusionScalarKernel! = VerticalDiffusionScalarKernel!(backend,groupG)
     KV = Cache.KV
     @views FTh = F[:,:,:,5]
     @views Th = U[:,:,:,5]
-    KVerticalDiffusionScalarKernel!(FTh,Th,Rho,KV,dz,ndrange=ndrangeG)
+    # --TracerOnly: no diffusion of theta (transport test of the tracers)
+    Global.Model.TracerOnly ||
+      KVerticalDiffusionScalarKernel!(FTh,Th,Rho,KV,dz,Metric.AreaV,M,ndrange=ndrangeG)
     if TkePos > 0
-      KVerticalDiffusionScalarKernel!(FTke,Tke,Rho,KV,dz,ndrange=ndrangeG)
+      KVerticalDiffusionScalarKernel!(FTke,Tke,Rho,KV,dz,Metric.AreaV,M,ndrange=ndrangeG)
     end  
     for iT = 1 : NumTr
-      @views KVerticalDiffusionScalarKernel!(FTr[:,:,:,iT],UTr[:,:,:,iT],Rho,KV,dz,ndrange=ndrangeG)
+      @views KVerticalDiffusionScalarKernel!(FTr[:,:,:,iT],UTr[:,:,:,iT],Rho,KV,dz,Metric.AreaV,M,ndrange=ndrangeG)
     end
   end
   if Global.Model.SurfaceFlux
     KSurfaceFluxScalarsKernel! = SurfaceFluxScalarsKernel!(backend,groupS)
     SurfaceFluxRhs! = Global.Model.SurfaceFluxRhs
-    KSurfaceFluxScalarsKernel!(SurfaceFluxRhs!,F,U,p,Global.SurfaceData.Data,dz,ndrange=ndrangeS)
+    Robin = Global.Model.SurfaceRobin
+    KSurfaceFluxScalarsKernel!(SurfaceFluxRhs!,Robin ? Global.Model.Eddy : nothing,F,U,p,
+      Global.SurfaceData.Data,dz,Metric.AreaV,M,Val(size(F,4)),Val(size(Global.SurfaceData.Data,1)),
+      Val(Robin),ndrange=ndrangeS)
   end
   if Global.Model.Forcing
     Sources.Forcing!(Force,F,U,Aux,FE,Metric,NumberThreadGPU)  

@@ -1,10 +1,10 @@
 # Surface fluxes and vertical diffusion for DGSEM with the functions of CGSEM (module Surfaces).
 # The lowest element plays the role of the lowest CGSEM layer: its mass weighted mean state gives
 # the surface data (Model.SurfaceValues, Model.SurfaceFluxValues at z = h/2) and the eddy
-# diffusivity rho*K (Model.Eddy with dz = h of the lowest element); the surface fluxes of
+# diffusivity rho*K (Model.Eddy with z_a = J_1 w_1 / A of the surface node); the surface fluxes of
 # Model.SurfaceFluxRhs and the surface stress are the flux at the bottom face (the surface node
-# of the lowest element). With Model.JacVerticalDiffusion their linearization in the mean of the
-# lowest element is part of the implicit diffusion solve.
+# of the lowest element). Their linearization in the mean of the lowest element is part of the
+# implicit diffusion solve.
 #
 # Vertical diffusion d(rho phi)/dt = 1/A d/dz (A rho K dphi/dz) of phi = U/rho, A = 2 J / h,
 # LDG in each column with alternating fluxes (phi from the element below, the diffusive flux
@@ -12,13 +12,14 @@
 # column is conserved, the face area of a flux is that of the upper element on both sides.
 # Momentum: phi are the Cartesian velocity components, scalars: theta and the tracers q.
 #
-# Model.JacVerticalDiffusion: L is part of the right hand side and the stage matrix of the
+# L is part of the right hand side and the stage matrix of the
 # Rosenbrock method is factorized approximately (AMF), (I - fac J) ~ (I - fac J_A)(I - fac J_D),
-# after the HDG solve k <- (I - fac J_D)^{-1} k with J_D = L R^{-1} (rho and rho K frozen at the
-# first stage), solved as (R - fac L) y = k, k = R y (JacDiff).
-# Otherwise the diffusion is a separate implicit Euler step after the step of the dynamics
-# (process splitting) with the same solver, (R - dt L) y = U, U = R y.
-# Both use a block tridiagonal Thomas algorithm per column.
+# after the HDG solve k <- (I - fac J_D)^{-1} k (JacDiff). J_D is the Jacobian of L phi with
+# phi = U / rho, including the dependence on rho: d(L phi) = L (dU - phi drho) / rho (rho, phi and
+# rho K frozen at the first stage). The row of rho is zero, k_rho is that of the HDG solve, so
+# (R - fac L) y = k - phi k_rho, k = R y + phi k_rho. Without the term phi k_rho the W-method is
+# unstable for stiff diffusion (thin elements, the missing part of J_D is as stiff as L).
+# The solve is a block tridiagonal Thomas algorithm per column.
 
 @inline function SumLowestElement(U,J,wZ,IC,iv,::Val{M}) where {M}
   s = zero(eltype(U))
@@ -54,9 +55,27 @@ end
   return Uloc, pm * invVol, Vol
 end
 
+# state of the surface node (trace of the polynomial at z = 0) for the Robin condition
+# -K dphi/dz(0) = C |v_a| (phi_S - phi(0)), velocity as in MeanLowestElement
+@inline function NodeLowest(U,Aux,IC,lon,lat,::Val{NV},::Val{CART}) where {NV,CART}
+  FT = eltype(U)
+  U1 = ntuple(iv -> U[1,1,IC,iv], Val(NV))
+  p1 = Aux[1,1,IC,1]
+  if CART
+    invRho = FT(1) / U1[1]
+    return SVector{NV,FT}(ntuple(iv -> 2 <= iv <= 4 ? U1[iv] * invRho : U1[iv], Val(NV))), p1
+  end
+  slon, clon = sincos(lon)
+  slat, clat = sincos(lat)
+  Rho = U1[1]
+  ue = (-slon * U1[2] + clon * U1[3]) / Rho
+  un = (-slat * clon * U1[2] - slat * slon * U1[3] + clat * U1[4]) / Rho
+  return SVector{NV,FT}(ntuple(iv -> iv == 2 ? ue : iv == 3 ? un : iv == 4 ? FT(0) : U1[iv], Val(NV))), p1
+end
+
 @kernel inbounds = true function SurfaceDGKernel!(SurfaceValues!,SurfaceFluxValues!,Eddy,SD,KV,
-  @Const(U),@Const(Aux),@Const(J),@Const(dz),@Const(wZ),@Const(xS),@Const(NVV),@Const(LandClass),
-  ::Val{NV},::Val{M},::Val{EDDY},::Val{CART}) where {NV,M,EDDY,CART}
+  @Const(U),@Const(Aux),@Const(J),@Const(dz),@Const(wZ),@Const(VolSurfV),@Const(xS),@Const(NVV),@Const(LandClass),
+  ::Val{NV},::Val{M},::Val{EDDY},::Val{CART},::Val{ROBIN}) where {NV,M,EDDY,CART,ROBIN}
   IC, = @index(Global, NTuple)
   NumI = @uniform @ndrange()[1]
 
@@ -64,31 +83,41 @@ end
     FT = eltype(U)
     lon = xS[1,IC]
     lat = xS[2,IC]
-    Um, pm, _ = MeanLowestElement(U,Aux,J,wZ,IC,lon,lat,Val(NV),Val(M),Val(CART))
+    # exchange state: the surface node (Robin condition at z = 0) or the mean of the element
+    if ROBIN
+      Um, pm = NodeLowest(U,Aux,IC,lon,lat,Val(NV),Val(CART))
+    else
+      Um, pm, _ = MeanLowestElement(U,Aux,J,wZ,IC,lon,lat,Val(NV),Val(M),Val(CART))
+    end
     SDC = view(SD,:,IC)
     SurfaceValues!(SDC,(lon,lat),Um,pm)
     # surface normal: local frame on the sphere, normal of the bottom face (terrain) on Cartesian grids
     nS = CART ? SVector{3,FT}(NVV[1,1,1,IC],NVV[2,1,1,IC],NVV[3,1,1,IC]) : SVector{3,FT}(0,0,1)
     SurfaceFluxValues!(SDC,FT(0.5) * dz[1,IC],Um,pm,nS,LandClass[IC])
+    # eddy coefficient of Reed and Jablonowski (2012) at each node with the rho and p of the node:
+    # constant below p_pbl, decaying above; z_a = M_1 / A = J_1 w_1 / A of the surface node, the
+    # inverse of the factor VolSurfV / J of the surface flux
     if EDDY
-      h1 = dz[1,IC]
+      L = J[1,1,IC] / VolSurfV[1,IC]
       for Iz = 1 : size(KV,2)
         @unroll for K = 1 : M
-          KV[K,Iz,IC] = Eddy(SVector(U[K,Iz,IC,1]),SDC,Aux[K,Iz,IC,1],h1,FT(100))
+          KV[K,Iz,IC] = Eddy(SVector(U[K,Iz,IC,1]),SDC,Aux[K,Iz,IC,1],L,FT(100))
         end
       end
     end
   end
 end
 
-# surface fluxes (flux per area F_S) as the flux at the bottom face of the lowest element, in the
-# strong form of the LDG diffusion (VerticalDiffusionDGKernel!) the source F_S A_S / (wZ_1 J_1) at
-# the surface node, A_S = |J grad xi_3| the area factor of the bottom face (VolSurfVV, 2 J_1 / h
-# without terrain) and n_S its unit normal (NVV); the bulk formulas take the mass weighted mean of
-# the element at z = h/2 (exchange point off the wall)
+# surface fluxes as the flux at the bottom face of the lowest element, treated like the vertical
+# interface fluxes of the Riemann solver: the flux per area F_S (transfer velocity C |v_a| times the
+# difference to the surface value, CGSEM functions) times the face area VolSurfV[1,IC] =
+# |J grad xi_3| / wZ_1 at the surface node, divided by the mass matrix in ScaleMassMatrix! with
+# the other fluxes; n_S the unit normal of the face (NVV). The bulk formulas take the mass weighted
+# mean of the element at z = h/2 (exchange point off the wall)
 @kernel inbounds = true function SurfaceSourceDGKernel!(SurfaceFluxRhs!,F,@Const(U),@Const(Aux),
-  @Const(SD),@Const(J),@Const(dz),@Const(wZ),@Const(xS),@Const(VolSurfVV),@Const(NVV),
-  @Const(DragFac),::Val{NV},::Val{M},::Val{SCALAR},::Val{MOM},::Val{CART}) where {NV,M,SCALAR,MOM,CART}
+  @Const(SD),@Const(J),@Const(dz),@Const(wZ),@Const(xS),@Const(VolSurfV),@Const(NVV),
+  @Const(DragFac),::Val{NV},::Val{M},::Val{SCALAR},::Val{MOM},::Val{CART},::Val{ROBIN}) where
+  {NV,M,SCALAR,MOM,CART,ROBIN}
   IC, = @index(Global, NTuple)
   NumI = @uniform @ndrange()[1]
 
@@ -97,15 +126,23 @@ end
     lon = xS[1,IC]
     lat = xS[2,IC]
     h1 = dz[1,IC]
-    aS = VolSurfVV[1,1,IC] / (wZ[1] * J[1,1,IC])
+    Surf = VolSurfV[1,IC]
     Um, pm, Vol = MeanLowestElement(U,Aux,J,wZ,IC,lon,lat,Val(NV),Val(M),Val(CART))
     if SCALAR
-      # SurfaceFluxRhs! adds F_S / dz
+      # SurfaceFluxRhs! adds F_S / dz; Robin: the surface node at z = 0, dzS -> 0 removes the
+      # reduction of T_S to the pressure half a layer above the surface
+      if ROBIN
+        Ue, pe = NodeLowest(U,Aux,IC,lon,lat,Val(NV),Val(CART))
+        dzS = FT(1.0e-3) * h1
+      else
+        Ue, pe = Um, pm
+        dzS = h1
+      end
       FU = zero(MVector{NV,FT})
-      SurfaceFluxRhs!(FU,Um,pm,h1,view(SD,:,IC))
+      SurfaceFluxRhs!(FU,Ue,pe,dzS,view(SD,:,IC))
       @unroll for iv = 1 : NV
         if iv < 2 || iv > 4
-          F[1,1,IC,iv] += aS * h1 * FU[iv]
+          F[1,1,IC,iv] += dzS * FU[iv] * Surf
         end
       end
     end
@@ -119,7 +156,7 @@ end
       m2 = SumLowestElement(U,J,wZ,IC,3,Val(M)) * invVol
       m3 = SumLowestElement(U,J,wZ,IC,4,Val(M)) * invVol
       nm = n1 * m1 + n2 * m2 + n3 * m3
-      c = -DragFac[IC] * SD[Surfaces.CMPos,IC] * SD[Surfaces.UaPos,IC] * aS
+      c = -DragFac[IC] * SD[Surfaces.CMPos,IC] * SD[Surfaces.UaPos,IC] * Surf
       F[1,1,IC,2] += c * (m1 - nm * n1)
       F[1,1,IC,3] += c * (m2 - nm * n2)
       F[1,1,IC,4] += c * (m3 - nm * n3)
@@ -127,7 +164,9 @@ end
   end
 end
 
-# the operator L explicitly, F += L phi (right hand side with Model.JacVerticalDiffusion)
+# the operator L in flux form, F += J L phi = r (right hand side):
+# volume term and face fluxes A rho K dphi/dz (area factor J 2/h) like the interface fluxes, the
+# division by the mass matrix follows in ScaleMassMatrix!
 @kernel inbounds = true function VerticalDiffusionDGKernel!(F,@Const(U),@Const(KV),@Const(J),
   @Const(dz),@Const(D),@Const(wZ),ivS,ivE,::Val{M}) where {M}
   IC, = @index(Global, NTuple)
@@ -175,7 +214,7 @@ end
           if i == 1 && Iz == 1
             r += invw1 * As[1]
           end
-          F[i,Iz,IC,iv] += r / J[i,Iz,IC]
+          F[i,Iz,IC,iv] += r
         end
       end
     end
@@ -187,12 +226,12 @@ end
 # the element-local vertical derivatives of the tangential velocity and of theta_v,
 #   S^2 = |d v_t / dz|^2,  N^2 = g d ln(theta_v) / dz,
 # the height z above the surface, at least wZ_1 h_1 / 2 (the surface node), the mixing length
-# l(z,e,N^2), K = Cm l sqrt(e). Writes rho K to KV and adds the production rho K (S^2 + max(-N^2,0))
+# l(z,e,N^2), K = Cm l sqrt(e). Writes rho K to KV and adds J times the production rho K (S^2 + max(-N^2,0))
 # and the sinks -r rho e to F, r = (eps + K max(N^2,0)) / e with the clamped e: the sinks are linear
 # in the actual rho e and vanish with it (rho e stays non-negative, with e_min alone the sinks of a
 # stable layer drive rho e below zero). r goes to DTke for the implicit solve. With SURFPROD the
 # shear production of the surface node is u*^3 / (kappa z) of the surface layer.
-@kernel inbounds = true function TkeDGKernel!(Turb,F,KV,DTke,@Const(U),@Const(SD),@Const(dz),
+@kernel inbounds = true function TkeDGKernel!(Turb,F,KV,DTke,@Const(U),@Const(SD),@Const(J),@Const(dz),
   @Const(D),@Const(xw),@Const(wZ),@Const(NVV),Grav,Eps1,TkePos,RhoVPos,RhoCPos,::Val{M},
   ::Val{SURFPROD}) where {M,SURFPROD}
   IC, = @index(Global, NTuple)
@@ -237,7 +276,8 @@ end
           P = uStar * uStar * uStar / (Turb.Karman * z) + K * max(-N2, FT(0))
         end
         r = (Models.Dissipation(Turb,l,e) + K * max(N2, FT(0))) / e
-        F[i,Iz,IC,TkePos] += Rho * P - r * RhoE
+        # times J: added before the division by the mass matrix
+        F[i,Iz,IC,TkePos] += J[i,Iz,IC] * (Rho * P - r * RhoE)
         DTke[i,Iz,IC] = r
       end
       zB += h
@@ -254,11 +294,14 @@ end
   return U[K,Iz,IC,5] / Rho * (FT(1) + Eps1 * qv - qc)
 end
 
-function SurfaceDG!(F,U,Aux,KV,DTke,DG,Metric,Phys,Global)
+# boundary layer in flux form, called with the interface fluxes before ScaleMassMatrix!: surface
+# data and eddy coefficients, the surface fluxes at the bottom face, J times the TKE sources and
+# the vertical diffusion
+function SurfaceFluxDG!(F,U,Aux,KV,DTke,DG,Metric,Phys,Global)
   Model = Global.Model
-  FT = eltype(F)
   (Model.SurfaceFlux || Model.SurfaceFluxMom || Model.VerticalDiffusion || Model.VerticalDiffusionMom) ||
     return nothing
+  FT = eltype(F)
   backend = get_backend(F)
   NumI = DG.NumI
   M = DG.V.OrdPolyZ + 1
@@ -270,22 +313,23 @@ function SurfaceDG!(F,U,Aux,KV,DTke,DG,Metric,Phys,Global)
   Cart = Global.Grid.Form isa Grids.CartesianGrid
   KSurfaceDGKernel! = SurfaceDGKernel!(backend,group)
   KSurfaceDGKernel!(Model.SurfaceValues,Model.SurfaceFluxValues,Model.Eddy,SD,KV,U,Aux,Metric.J,
-    Metric.dz,DG.V.wZ,Metric.xS,Metric.NVV,Global.LandUseData.LandClass,Val(NV),Val(M),
-    Val(Diff && !Model.Turbulence),Val(Cart),ndrange=ndrange)
-  if Model.Turbulence
-    KTkeDGKernel! = TkeDGKernel!(backend,group)
-    KTkeDGKernel!(Model.TurbulenceSource,F,KV,DTke,U,SD,Metric.dz,DG.V.DSZ,DG.V.xwZ,DG.V.wZ,Metric.NVV,
-      FT(Phys.Grav),FT(Phys.Rv / Phys.Rd - 1),Model.TkePos,Model.RhoVPos,Model.RhoCPos,Val(M),
-      Val(Model.SurfaceFluxMom),ndrange=ndrange)
-  end
+    Metric.dz,DG.V.wZ,Metric.VolSurfV,Metric.xS,Metric.NVV,Global.LandUseData.LandClass,Val(NV),Val(M),
+    Val(Diff && !Model.Turbulence),Val(Cart),Val(Model.SurfaceRobin),ndrange=ndrange)
   if Model.SurfaceFlux || Model.SurfaceFluxMom
     KSurfaceSourceDGKernel! = SurfaceSourceDGKernel!(backend,group)
     # without scalar fluxes SurfaceFluxRhs is not set (a String), it must not reach the kernel
-    KSurfaceSourceDGKernel!(Model.SurfaceFlux ? Model.SurfaceFluxRhs : nothing,F,U,Aux,SD,Metric.J,Metric.dz,DG.V.wZ,Metric.xS,
-      Metric.VolSurfVV,Metric.NVV,Global.LandUseData.DragFac,Val(NV),Val(M),Val(Model.SurfaceFlux),
-      Val(Model.SurfaceFluxMom),Val(Cart),ndrange=ndrange)
+    KSurfaceSourceDGKernel!(Model.SurfaceFlux ? Model.SurfaceFluxRhs : nothing,F,U,Aux,SD,Metric.J,
+      Metric.dz,DG.V.wZ,Metric.xS,Metric.VolSurfV,Metric.NVV,Global.LandUseData.DragFac,Val(NV),
+      Val(M),Val(Model.SurfaceFlux),Val(Model.SurfaceFluxMom),Val(Cart),Val(Model.SurfaceRobin),
+      ndrange=ndrange)
   end
-  if Diff && Model.JacVerticalDiffusion
+  if Model.Turbulence
+    KTkeDGKernel! = TkeDGKernel!(backend,group)
+    KTkeDGKernel!(Model.TurbulenceSource,F,KV,DTke,U,SD,Metric.J,Metric.dz,DG.V.DSZ,DG.V.xwZ,DG.V.wZ,
+      Metric.NVV,FT(Phys.Grav),FT(Phys.Rv / Phys.Rd - 1),Model.TkePos,Model.RhoVPos,Model.RhoCPos,
+      Val(M),Val(Model.SurfaceFluxMom),ndrange=ndrange)
+  end
+  if Diff
     ivS, ivE = DiffusionRange(Model)
     KVerticalDiffusionDGKernel! = VerticalDiffusionDGKernel!(backend,group)
     KVerticalDiffusionDGKernel!(F,U,KV,Metric.J,Metric.dz,DG.V.DSZ,DG.V.wZ,ivS,ivE,Val(M),
@@ -296,32 +340,15 @@ end
 # momentum 2:4 with VerticalDiffusionMom, theta and the tracers 5:NV with VerticalDiffusion
 function DiffusionRange(Model)
   NV = Model.NumV + Model.NumTr
-  ivS = Model.VerticalDiffusionMom ? 2 : 5
+  ivS = Model.VerticalDiffusionMom ? 2 : Model.TracerOnly ? Model.NumV + 1 : 5
   ivE = Model.VerticalDiffusion ? NV : 4
   return ivS, ivE
 end
 
-# implicit Euler step of the vertical diffusion with rho K of the last evaluation of FcnSplit!
-function VerticalDiffusionStep!(U,Cache,DG,Metric,Global)
-  Model = Global.Model
-  (Model.VerticalDiffusion || Model.VerticalDiffusionMom) || return nothing
-  Model.JacVerticalDiffusion && return nothing
-  backend = get_backend(U)
-  NumI = DG.NumI
-  M = DG.V.OrdPolyZ + 1
-  ivS, ivE = DiffusionRange(Model)
-  @views UI = U[:,:,1:NumI,:]
-  @views Rho = U[:,:,1:NumI,1]
-  group = (min(Global.ParallelCom.NumberThreadGPU,NumI),)
-  KSolveDiffusionDGKernel! = SolveDiffusionDGKernel!(backend,group)
-  KSolveDiffusionDGKernel!(UI,Cache.bM,Cache.Crow,Rho,Cache.KV,Metric.J,Metric.dz,DG.V.DSZ,DG.V.wZ,
-    Cache.KV,Metric.VolSurfVV,Cache.DTke,eltype(U)(Global.TimeStepper.dtau),ivS,ivE,Model.TkePos,
-    Val(M),Val(false),Val(false),ndrange=(NumI,))
-end
-
 # implicit vertical diffusion in the Rosenbrock stages, wrapper of the Jacobian of the dynamics
-struct JacDiff{JT,AT2<:AbstractArray,AT3<:AbstractArray}
+struct JacDiff{JT,AT2<:AbstractArray,AT3<:AbstractArray,AT4<:AbstractArray}
   Jac::JT
+  UJ::AT4
   Rho::AT3
   K::AT3
   bM::AT3
@@ -331,17 +358,19 @@ struct JacDiff{JT,AT2<:AbstractArray,AT3<:AbstractArray}
 end
 
 Base.getproperty(J::JacDiff, s::Symbol) =
-  s in (:Jac, :Rho, :K, :bM, :Crow, :DTke, :Cs) ? getfield(J, s) : getproperty(getfield(J, :Jac), s)
+  s in (:Jac, :UJ, :Rho, :K, :bM, :Crow, :DTke, :Cs) ? getfield(J, s) : getproperty(getfield(J, :Jac), s)
 Base.setproperty!(J::JacDiff, s::Symbol, x) = setproperty!(getfield(J, :Jac), s, x)
 
 function JacDiff(backend,FT,M,nz,DG,Jac,NV)
   Z() = KernelAbstractions.zeros(backend,FT,M,nz,DG.NumI)
-  return JacDiff(Jac,Z(),Z(),Z(),Z(),Z(),KernelAbstractions.zeros(backend,FT,NV,DG.NumI))
+  return JacDiff(Jac,KernelAbstractions.zeros(backend,FT,M,nz,DG.NumI,NV),Z(),Z(),Z(),Z(),Z(),
+    KernelAbstractions.zeros(backend,FT,NV,DG.NumI))
 end
 
 function Jac!(U,fac,DG,Metric,Phys,Cache,JCache::JacDiff,Global)
   Jac!(U,fac,DG,Metric,Phys,Cache,JCache.Jac,Global)
   @views copyto!(JCache.Rho,U[:,:,1:DG.NumI,1])
+  @views copyto!(JCache.UJ,U[:,:,1:DG.NumI,1:size(JCache.UJ,4)])
   copyto!(JCache.K,Cache.KV)
   copyto!(JCache.DTke,Cache.DTke)
   # transfer velocities Cs of the surface fluxes, F_S = -Cs rho_a (phi_a - phi_S)
@@ -372,8 +401,8 @@ function Solve!(k,v,Jac::JacDiff,fac,DG::FiniteElements.DGElement,Metric,Global)
   Model = Global.Model
   Surf = Model.SurfaceFlux || Model.SurfaceFluxMom
   @views KSolveDiffusionDGKernel!(k[:,:,1:NumI,:],Jac.bM,Jac.Crow,Jac.Rho,Jac.K,Metric.J,Metric.dz,
-    DG.V.DSZ,DG.V.wZ,Jac.Cs,Metric.VolSurfVV,Jac.DTke,eltype(k)(fac),ivS,ivE,Model.TkePos,Val(M),
-    Val(Surf),Val(Model.Turbulence),ndrange=(NumI,))
+    DG.V.DSZ,DG.V.wZ,Jac.Cs,Metric.VolSurfV,Jac.DTke,Jac.UJ,eltype(k)(fac),ivS,ivE,Model.TkePos,Val(M),
+    Val(Surf),Val(Model.Turbulence),Val(Model.SurfaceRobin),ndrange=(NumI,))
 end
 
 # LU without pivoting (R - fac L is a diagonal scaling of a symmetric positive definite matrix)
@@ -414,8 +443,8 @@ end
 # rows of the column operator L of VerticalDiffusionDGKernel! (phi -> r) in the element Iz:
 # r_i = sum_j LS[i,j] phi_{Iz,j} + Ll[i] phi_{Iz-1,M} + (i == M) sum_j Lu[j] phi_{Iz+1,j}
 @kernel inbounds = true function SolveDiffusionDGKernel!(k,bM,Crow,@Const(Rho),@Const(KV),@Const(J),
-  @Const(dz),@Const(D),@Const(wZ),@Const(Cs),@Const(VolSurfVV),@Const(DTke),fac,ivS,ivE,TkePos,
-  ::Val{M},::Val{SURF},::Val{TKE}) where {M,SURF,TKE}
+  @Const(dz),@Const(D),@Const(wZ),@Const(Cs),@Const(VolSurfV),@Const(DTke),@Const(UJ),fac,ivS,ivE,
+  TkePos,::Val{M},::Val{SURF},::Val{TKE},::Val{ROBIN}) where {M,SURF,TKE,ROBIN}
   IC, = @index(Global, NTuple)
   NumI = @uniform @ndrange()[1]
 
@@ -464,14 +493,17 @@ end
           end
           Al[i] = Iz > 1 ? fac * D[i,1] * J[1,Iz,IC] * c * KV[1,Iz,IC] * c * invw1 / J[i,Iz,IC] : FT(0)
         end
-        # surface flux -Cs rho_a (phi_a - phi_S) at the bottom face, phi_a the mass weighted
-        # mean of the lowest element: rho_a d phi_a / d phi_j = wZ_j J_j rho_j / Vol
-        if SURF && Iz == 1
+        # surface flux -Cs rho_a (phi_a - phi_S) at the bottom face, phi_a the surface node
+        # (Robin) or the mass weighted mean of the lowest element:
+        # rho_a d phi_a / d phi_j = wZ_j J_j rho_j / Vol
+        if SURF && Iz == 1 && ROBIN
+          B[1,1] += fac * VolSurfV[1,IC] / J[1,1,IC] * Cs[iv,IC] * Rho[1,1,IC]
+        elseif SURF && Iz == 1
           Vol = FT(0)
           @unroll for j = 1 : M
             Vol += wZ[j] * J[j,1,IC]
           end
-          a = fac * VolSurfVV[1,1,IC] / (wZ[1] * J[1,1,IC]) * Cs[iv,IC] / Vol
+          a = fac * VolSurfV[1,IC] / J[1,1,IC] * Cs[iv,IC] / Vol
           @unroll for j = 1 : M
             B[1,j] += a * wZ[j] * J[j,1,IC] * Rho[j,1,IC]
           end
@@ -499,8 +531,10 @@ end
           end
           bMPrevM = x[M]
         end
+        # the right hand side k - phi k_rho, phi = U / rho at the first stage (for Iz-1 the
+        # entry M has been replaced by the solution y already)
         @unroll for i = 1 : M
-          x[i] = k[i,Iz,IC,iv]
+          x[i] = k[i,Iz,IC,iv] - UJ[i,Iz,IC,iv] / UJ[i,Iz,IC,1] * k[i,Iz,IC,1]
           if Iz > 1
             x[i] -= Al[i] * k[M,Iz-1,IC,iv]
           end
@@ -521,7 +555,7 @@ end
       end
       for Iz = 1 : Nz
         @unroll for i = 1 : M
-          k[i,Iz,IC,iv] *= Rho[i,Iz,IC]
+          k[i,Iz,IC,iv] = Rho[i,Iz,IC] * k[i,Iz,IC,iv] + UJ[i,Iz,IC,iv] / UJ[i,Iz,IC,1] * k[i,Iz,IC,1]
         end
       end
     end

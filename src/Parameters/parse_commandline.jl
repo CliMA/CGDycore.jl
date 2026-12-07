@@ -346,10 +346,25 @@ function parse_commandline()
     arg_type = Bool
     default = false
 
+    "--TracerOnly"
+    help = "Surface flux and vertical diffusion only for the tracers (no sensible heat flux, no diffusion of theta), test of the transport"
+    arg_type = Bool
+    default = false
+
+    "--SurfaceRobin"
+    help = "Scalar surface fluxes as Robin condition at z = 0, -K dphi/dz(0) = C|v_a| (phi_S - phi(0)): DG with the surface node, CG with the half-cell series resistance"
+    arg_type = Bool
+    default = false
+
     "--SurfaceScheme"
     help = "Surface scheme (MOST, Bulk: Reed and Jablonowski 2012 coefficients and K profile)"
     arg_type = String
     default = "MOST"
+
+    "--EddyZa"
+    help = "z_a [m] of K = C|v_S| z_a (Bulk and Simple eddy scheme), the same in all models and orders; 0: from the discretization (CG dz_1/2, DG J_1 w_1/A of the surface node)"
+    arg_type = Float64
+    default = 50.0
 
     "--EddyScheme"
     help = "Eddy diffusivity without TKE and KConst: Bulk (Reed and Jablonowski 2012 K profile), Simple; default: Bulk with SurfaceScheme Bulk, else Simple"

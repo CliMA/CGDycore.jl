@@ -25,6 +25,20 @@ function (::HeldSuarezMoistSurface)(Phys,Param,uPos,vPos,wPos)
   end  
   return SurfaceValues
 end  
+# sea surface of TJ16 in the doubly periodic box, xS = (x, y), latitude phi(y) (Examples.LatitudeBox)
+Base.@kwdef struct HeldSuarezMoistCartSurface <: SurfaceValues end
+
+function (::HeldSuarezMoistCartSurface)(Phys,Param,uPos,vPos,wPos)
+  @inline function SurfaceValues(SD,xS,U,p)
+    FT = eltype(SD)
+    Lat = FT(0.5 * pi) - abs(FT(pi) * xS[2] / Param.Ly - FT(0.5 * pi))
+    TSurf = Param.DeltaTS * exp(-FT(0.5) * Lat^2 / Param.DeltaLat^2) + Param.TSMin
+    p_vs = Thermodynamics.fpws(TSurf,Phys)
+    SD[RhoVSurfPos] = p_vs / (Phys.Rv * TSurf)
+    SD[TSurfPos] = TSurf
+  end
+  return SurfaceValues
+end
 Base.@kwdef struct HeldSuarezMoistSurfaceFlux <: SurfaceFluxValues end
 
 function (::HeldSuarezMoistSurfaceFlux)(Phys,Param,uPos,vPos,wPos)
@@ -223,9 +237,8 @@ function SurfaceFlux(Phys,Param,ThPos,RhoPos,RhoVPos)
     Rm = Phys.Rd * RhoD + Phys.Rv * RhoV
     Cpml = Phys.Cpd * RhoD + Phys.Cpv * RhoV
     T = p / Rm
-    # theta_1 - theta_S: T_S brought to the pressure of the first level
-    pS = p + Rho * Phys.Grav * FT(0.5) * dz
-    TS = SD[TSurfPos] * (p / pS)^(Rm / Cpml)
+    # T_skin - T with the state of the surface node (cell), no reduction to another height
+    TS = SD[TSurfPos]
     LatFlux = -SD[CHPos] * SD[UaPos] * (RhoV - SD[RhoVSurfPos])
     SensFlux = -SD[CTPos] * SD[UaPos] * (T - TS)
     FRho = LatFlux
@@ -250,12 +263,29 @@ function SurfaceFlux(Phys,Param,ThPos,RhoPos)
     Rm = Phys.Rd * RhoD 
     Cpml = Phys.Cpd * RhoD 
     T = p / Rm
-    # theta_1 - theta_S: T_S brought to the pressure of the first level
-    pS = p + Rho * Phys.Grav * FT(0.5) * dz
-    TS = SD[TSurfPos] * (p / pS)^(Rm / Cpml)
+    # T_skin - T with the state of the surface node (cell), no reduction to another height
+    TS = SD[TSurfPos]
     SensFlux = -SD[CTPos] * SD[UaPos] * (T - TS)
-    FRhoTh = RhoTh * SensFlux / T 
+    FRhoTh = RhoTh * SensFlux / T
     FU[ThPos] += FRhoTh  / dz
-  end  
+  end
   return SurfaceFlux!
-end     
+end
+# dry sensible heat flux and a passive tracer rho q at TrPos with the flux of the latent heat
+# formula, -C_H |v_a| (rho q - rho_vS), without the mass and theta sources of the vapour (test of
+# the surface flux and the vertical diffusion without feedback)
+# only the flux -C_H |v_a| (rho q - rho_vS) of a passive tracer rho q at TrPos (--TracerOnly)
+function SurfaceFluxTracer(TrPos)
+  @inline function SurfaceFlux!(FU,U,p,dz,SD)
+    FU[TrPos] += -SD[CHPos] * SD[UaPos] * (U[TrPos] - SD[RhoVSurfPos]) / dz
+  end
+  return SurfaceFlux!
+end
+function SurfaceFluxPassive(Phys,Param,ThPos,RhoPos,TrPos)
+  SensFlux! = SurfaceFlux(Phys,Param,ThPos,RhoPos)
+  @inline function SurfaceFlux!(FU,U,p,dz,SD)
+    SensFlux!(FU,U,p,dz,SD)
+    FU[TrPos] += -SD[CHPos] * SD[UaPos] * (U[TrPos] - SD[RhoVSurfPos]) / dz
+  end
+  return SurfaceFlux!
+end

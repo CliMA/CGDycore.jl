@@ -11,22 +11,20 @@ CallFcn!(Fcn,F,U,FE::FiniteElements.CGElement,Metric,Phys,Aux,Exchange,Global,Ve
 # nearly steady flow, so that n . uh grows linearly (2e-3 m/s in two days in Float32).
 # Open lateral boundaries: the inflow values are reset after every step as well.
 # Large-scale condensation as saturation adjustment (--TypeMicrophysics="Adjustment").
-# DGSEM: implicit vertical diffusion step, Zhang-Shu limiter of the tracers (--HorLimit=true)
+# DGSEM: Zhang-Shu limiter of the tracers (--HorLimit=true)
 # and the saturation adjustment.
 function ProjectState!(U,FE::FiniteElements.CGElement,Metric,Global)
   CGSEM.ProjectTangential!(U,Metric,Global,Global.Model.VelocityFrame)
   CGSEM.OpenBoundaryReset!(U,Global.Model.LateralBC,Global.ParallelCom.NumberThreadGPU)
   CGSEM.CondensationAdjust!(U,Metric,Global,Global.Model.Condensation)
 end
-function ProjectState!(U,FE::FiniteElements.DGElement,Metric,Global,Cache)
-  DGSEM.VerticalDiffusionStep!(U,Cache,FE,Metric,Global)
+function ProjectState!(U,FE::FiniteElements.DGElement,Metric,Global)
   if Global.Model.HorLimit
     DGSEM.PositivityLimiter!(U,Metric,FE,Global)
   end
   DGSEM.CondensationAdjust!(U,Metric,FE,Global,Global.Model.Condensation)
 end
 ProjectState!(U,FE,Metric,Global) = nothing
-ProjectState!(U,FE,Metric,Global,Cache) = ProjectState!(U,FE,Metric,Global)
 
 CallJac!(Jac,U,fac,FE::FiniteElements.DGElement,Metric,Phys,Aux,JCache,Global,VelForm) =
   Jac(U,fac,FE,Metric,Phys,Aux,JCache,Global)

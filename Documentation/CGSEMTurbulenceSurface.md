@@ -3,7 +3,9 @@
 State of branch `cgsem-pbl` (November 2026). This note describes what the code does, how to
 switch it on, how it was tested, and the known limitations. The plan that led to it is in
 [PBLPlan.md](PBLPlan.md); the aquaplanet plan that builds on it is in
-[AquaplanetPlan.md](AquaplanetPlan.md).
+[AquaplanetPlan.md](AquaplanetPlan.md). The parameterizations shared with DGSEM are summarized
+in [Physics.md](Physics.md), the current CGSEM discretization (flux form with the assembled
+interface areas `AreaV`) in Section 7 of [CGSEMScheme.md](CGSEMScheme.md).
 
 ## 1 Overview
 
@@ -60,7 +62,7 @@ Roughness (`LandUseData`, two classes, `--LandClass`):
 
 Momentum (`--SurfaceFluxMom`, `SurfaceFluxMomentumKernel!`):
 
-  ∂u/∂t (layer 1) −= DragFac · CM · U_a · u / Δz₁
+  ∂u/∂t (layer 1) −= DragFac · CM · U_a · u_t · A_{1/2} / M_1   (A/M = 1/Δz₁ for a flat layer)
 
 `DragFac` (per column, default 1) allows free-slip regions; it is used by the rotor case.
 
@@ -68,7 +70,7 @@ Heat and moisture (`--SurfaceFlux`, `SurfaceFlux`):
 
   F_θ = −CT · U_a · (T₁ − T_s),  F_v = −CH · U_a · (ρ_v1 − ρ_vs)
 
-added to the lowest layer as F/Δz₁. In the moist version the tendency of ρθ also contains the
+added to the lowest layer as F · A_{1/2}/M_1 (interface area over assembled layer mass). In the moist version the tendency of ρθ also contains the
 change of θ from the moisture flux.
 
 ## 3 Vertical mixing
@@ -216,7 +218,7 @@ inflow (u, w, θ prescribed, ρ mirrored) or a relaxation zone is the next step 
    gustiness velocity, U_a = (|v|² + u_g²)^½, for the MOST scheme. A convective gustiness
    (β w\*, Beljaars 1995) is not implemented.
 7. **Mixing length** λ is a fixed number, not scaled with the boundary-layer depth.
-8. **DGSEM** has none of this yet; see Section 4 of [PBLPlan.md](PBLPlan.md).
+8. **DGSEM** has the same physics since branch `cgsem-pbl`; see [DGSEMPhysics.md](DGSEMPhysics.md).
 
 ## References
 

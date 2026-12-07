@@ -35,9 +35,10 @@ abstract type EddyKoefficient end
 
 Base.@kwdef struct SimpleKoefficient <: EddyKoefficient end
 
-function (profile::SimpleKoefficient)(Param,Phys)
-  @inline function Eddy(U,Surf,p,dz,LenScale)
-    K = Param.CE * Surf[UaPos] * dz / 2
+function (profile::SimpleKoefficient)(Param,Phys,za=50.0)
+  @inline function Eddy(U,Surf,p,L,LenScale)
+    zA = za > 0 ? eltype(U)(za) : L
+    K = Param.CE * Surf[UaPos] * zA
     if p < Param.p_pbl
       dpR = (Param.p_pbl - p) / Param.p_strato
       K = K * exp(-dpR * dpR)
@@ -48,12 +49,16 @@ function (profile::SimpleKoefficient)(Param,Phys)
 end
 
 # boundary-layer diffusion of Reed and Jablonowski (2012): K = C_E |v_a| z_a below p_pbl,
-# decaying with exp(-((p_pbl - p) / p_strato)^2) above; C_E from the surface data
+# decaying with exp(-((p_pbl - p) / p_strato)^2) above, p of the node, p_pbl fixed; C_E from the
+# surface data. z_a = za fixed (--EddyZa, default 50 m, the same in all models and orders);
+# za = 0: the length L of the caller, z_a of the discretization (CG: dz_1 / 2, DG: J_1 w_1 / A
+# of the surface node, the inverse of the factor of the surface flux)
 Base.@kwdef struct BulkKoefficient <: EddyKoefficient end
 
-function (profile::BulkKoefficient)(Param,Phys)
-  @inline function Eddy(U,Surf,p,dz,LenScale)
-    K = Surf[CTPos] * Surf[UaPos] * dz / 2
+function (profile::BulkKoefficient)(Param,Phys,za=50.0)
+  @inline function Eddy(U,Surf,p,L,LenScale)
+    zA = za > 0 ? eltype(U)(za) : L
+    K = Surf[CTPos] * Surf[UaPos] * zA
     if p < Param.p_pbl
       dpR = (Param.p_pbl - p) / Param.p_strato
       K = K * exp(-dpR * dpR)

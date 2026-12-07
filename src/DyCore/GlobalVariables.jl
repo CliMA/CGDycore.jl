@@ -310,6 +310,8 @@ Base.@kwdef mutable struct ModelStruct{FT}
   VerticalDiffusionMom::Bool
   SurfaceFlux::Bool
   SurfaceFluxMom::Bool
+  SurfaceRobin::Bool
+  TracerOnly::Bool
   Deep::Bool
   Curl::Bool
   Stretch::Bool
@@ -429,6 +431,8 @@ function ModelStruct{FT}() where FT <:AbstractFloat
   VerticalDiffusionMom = false
   SurfaceFlux = false
   SurfaceFluxMom = false
+  SurfaceRobin = false
+  TracerOnly = false
   Deep = false
   Curl = true
   Stretch = false
@@ -546,6 +550,8 @@ function ModelStruct{FT}() where FT <:AbstractFloat
    VerticalDiffusionMom,
    SurfaceFlux,
    SurfaceFluxMom,
+   SurfaceRobin,
+   TracerOnly,
    Deep,
    Curl,
    Stretch,

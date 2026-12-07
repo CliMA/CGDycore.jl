@@ -297,6 +297,74 @@ Base.@kwdef struct ParamHeldSuarezMoistSphere{FT}
   cS::FT = 360
 end
 
+# moist Held-Suarez (Thatcher and Jablonowski 2016) in a doubly periodic Cartesian box on an
+# f-plane, the latitude of the forcing and the sea surface temperature is phi(y) =
+# pi/2 - |pi y / Ly - pi/2| (mirrored hemisphere, smooth in sin^2 and cos^2)
+Base.@kwdef struct ParamHeldSuarezMoistCart{FT}
+  T0E::FT = 310.0
+  T0P::FT = 240.0
+  B::FT = 2.0
+  K::FT = 3.0
+  LapseRate::FT = 0.005
+  U0::FT = -0.5
+  PertR::FT = 1.0/6.0
+  Up::FT = 1.0
+  PertExpR::FT = 0.1
+  PertLon::FT = pi/9.0
+  PertLat::FT = 2.0 * pi / 9.0
+  PertZ::FT = 15000.0
+  NBr::FT = 1.e-2
+  DeltaT::FT = 1
+  ExpDist::FT = 5
+  T0::FT = 300
+  Th0::FT = 300
+  TEq::FT = 300
+  T_init::FT  = 315
+  lapse_rate::FT  = -0.008
+  Deep::Bool = false
+  pert::FT = 0.1
+  uMax::FT = 0.0
+  vMax::FT = 0.0
+
+  sigma_b::FT = 7/10
+  z_D::FT = 20.0e3
+  #      Moist
+  q_0::FT = 0.018                # Maximum specific humidity (default: 0.018)
+  q_t::FT = 1.0e-12
+  # initial humidity of Thatcher and Jablonowski (2016), Eq. (A1)
+  lat_w::FT = 2.0 * pi / 9.0     # horizontal half-width
+  p_w::FT = 30000.0              # vertical half-width [Pa]
+  p_t::FT = 10000.0              # dry above [Pa]
+
+  day::FT = 3600.0 * 24.0
+  k_a::FT= 1.0 / (40.0 * day)
+  k_f::FT = 1.0 / day
+  k_s::FT = 1.0 / (4.0 * day)
+  DeltaT_y::FT = 65.0
+  DeltaTh_z::FT = 10.0
+  T_equator::FT = 294.0
+  T_min::FT = 200.0
+  CM::FT  = 0.01 #0.0044
+  CE::FT  = 0.0044
+  CH::FT = 0.0044
+  CTr::FT = 0.004
+  p_pbl::FT = 85000.0
+  p_strato::FT = 10000.0
+  T_virt_surf::FT = 290.0
+  T_min_ref::FT = 220.0
+  H_t::FT = 8.e3
+  DeltaTS::FT = 29.0
+  TSMin::FT = 271.0
+  DeltaLat::FT = 26.0 * pi / 180.0
+  CMom::FT = 1.e-3
+  T_Init::FT = 300.0
+  cS::FT = 360
+  # doubly periodic box: equator at y = 0 and y = Ly, pole at y = Ly / 2, f-plane
+  Ly::FT = 20.0e6
+  Lx::FT = 20.0e6
+  f0::FT = 1.03e-4
+end
+
 Base.@kwdef struct ParamHillSchaerCart
   Deep::Float64 = false
   NBr::Float64 = 1.e-2
@@ -372,6 +440,10 @@ Base.@kwdef struct ParamColumnCart{FT}
   uAmp::FT = 0
   zc::FT = 1000
   sigma::FT = 100
+  # theta perturbation ThAmp exp(-(z - zTh)^2 / (2 sigmaTh^2)) (ColumnThetaCart)
+  ThAmp::FT = 0
+  zTh::FT = 500
+  sigmaTh::FT = 100
   TSurf::FT = 300
   RhoVSurf::FT = 0
   CM::FT = 1.e-3
@@ -631,6 +703,8 @@ function Parameters(FT,Problem::String)
     Problem == "FriersonSphere" 
     @show Problem
     Param = ParamHeldSuarezDrySphere{FT}()
+  elseif Problem == "HeldSuarezMoistCart"
+    Param = ParamHeldSuarezMoistCart{FT}()
   elseif Problem == "HeldSuarezMoistSphere" || Problem == "HeldSuarezMoistSphereOro"
     @show Problem
     Param = ParamHeldSuarezMoistSphere{FT}()
@@ -641,6 +715,9 @@ function Parameters(FT,Problem::String)
     Param = ParamHillSchaerCart()
   elseif Problem == "ColumnCart"
     Param = ParamColumnCart{FT}()
+  elseif Problem == "ColumnThetaCart"
+    # column with a theta perturbation of 1 K at 500 m, heated from below (TSurf > Th0)
+    Param = ParamColumnCart{FT}(ThAmp=1, TSurf=305)
   elseif Problem == "RotorCart"
     Param = ParamRotorCart{FT}()
   elseif Problem == "HillAgnesiXCart"

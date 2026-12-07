@@ -44,6 +44,7 @@ HorLimit = parsed_args["HorLimit"]
 Upwind = parsed_args["Upwind"]
 Damping = parsed_args["Damping"]
 Relax = parsed_args["Relax"]
+RelaxH = parsed_args["RelaxH"]
 StrideDamp = parsed_args["StrideDamp"]
 Forcing = parsed_args["Forcing"]
 BoundaryWE = parsed_args["BoundaryWE"]
@@ -288,7 +289,13 @@ Model.RelCloud = RelCloud
 Model.Rain = Rain
 Model.Source = Source
 Model.SurfaceFlux = SurfaceFlux
+# DGSEM: the surface fluxes are the flux at the bottom face of the vertical diffusion
+(!SurfaceFlux || VerticalDiffusion) || error("SurfaceFlux needs VerticalDiffusion in DGSEM")
+(!parsed_args["SurfaceFluxMom"] || parsed_args["VerticalDiffusionMom"]) ||
+  error("SurfaceFluxMom needs VerticalDiffusionMom in DGSEM")
 Model.SurfaceFluxMom = SurfaceFluxMom
+Model.SurfaceRobin = parsed_args["SurfaceRobin"]
+Model.TracerOnly = parsed_args["TracerOnly"]
 Model.Thermo = Thermo
 Model.Curl = Curl
 Model.Stretch = Stretch
@@ -425,7 +432,9 @@ end
 
 #Coriolis
 if Coriolis
-  CoriolisFun = Sources.CoriolisDeep()(Val(Model.uPos),Val(Model.vPos),Val(Model.wPos),FTB(P.Omega * ScaleFactor),
+  # Cartesian grids: f-plane with f0 of the problem if it has one, else 2 Omega
+  CorOmega = GridForm == "Cartesian" && hasproperty(Param,:f0) ? FTB(0.5 * Param.f0) : FTB(P.Omega * ScaleFactor)
+  CoriolisFun = Sources.CoriolisDeep()(Val(Model.uPos),Val(Model.vPos),Val(Model.wPos),CorOmega,
     Examples.VelocityC())
   Model.CoriolisFun = CoriolisFun
 else
@@ -433,7 +442,10 @@ else
   Model.CoriolisFun = CoriolisFun
 end
 if Forcing
-  if Problem == "HeldSuarezMoistSphere" && State == "Moist"
+  if Problem == "HeldSuarezMoistCart" && State == "Moist"
+    _, Model.Force = Examples.HeldSuarezMoistCartExample()(Param,Phys;Friction=!SurfaceFluxMom,
+      TAuxPos=Model.TAuxPos)
+  elseif Problem == "HeldSuarezMoistSphere" && State == "Moist"
     # moist Held-Suarez of Thatcher and Jablonowski (2016) with the temperature of the moist
     # pressure law, Rayleigh friction on the tangential Cartesian velocity
     _, Model.Force = Examples.HeldSuarezMoistExample()(Param,Phys;Friction=!SurfaceFluxMom,
@@ -446,7 +458,7 @@ end
 
 if Damping
   Damp = Sources.DampingW()(FTB(H),FTB(StrideDamp),FTB(Relax),
-    Val(Model.uPos),Val(Model.vPos),Val(Model.wPos),Examples.VelocityC(),Grid.Form)
+    Val(Model.uPos),Val(Model.vPos),Val(Model.wPos),Examples.VelocityC(),Grid.Form;RelaxH=FTB(RelaxH))
   Model.Damp = Damp
 end
 Model.GeoPotential = Sources.GeoPotentialDeep()(GPAuxPos,FTB(RadEarth),Grid.Form)
@@ -565,7 +577,9 @@ if Model.SurfaceFlux || Model.SurfaceFluxMom || Model.VerticalDiffusion || Model
     end
     copyto!(Global.LandUseData.DragFac, DragFacH)
   end
-  if Problem == "HeldSuarezMoistSphere" || Problem == "BaroWaveMoistSphere" || Problem == "FriersonSphere"
+  if Problem == "HeldSuarezMoistCart"
+    Model.SurfaceValues = Surfaces.HeldSuarezMoistCartSurface()(Phys,Param,Model.uPos,Model.vPos,Model.wPos)
+  elseif Problem == "HeldSuarezMoistSphere" || Problem == "BaroWaveMoistSphere" || Problem == "FriersonSphere"
     Model.SurfaceValues = Surfaces.HeldSuarezMoistSurface()(Phys,Param,Model.uPos,Model.vPos,Model.wPos)
   else
     Model.SurfaceValues = Surfaces.DefaultSurface()(Phys,Param,Model.uPos,Model.vPos,Model.wPos)
@@ -580,21 +594,25 @@ if Model.SurfaceFlux || Model.SurfaceFluxMom || Model.VerticalDiffusion || Model
     error("SurfaceFlux, VerticalDiffusion, SurfaceFluxMom or VerticalDiffusionMom need a SurfaceScheme, choose MOST or Bulk")
   end
   if Model.SurfaceFlux
-    Model.SurfaceFluxRhs = RhoVPos > 0 ?
+    # dry state with RhoVPos: passive tracer at RhoVPos (no feedback on mass and theta)
+    # --TracerOnly: only the tracer at RhoVPos (transport test)
+    Model.SurfaceFluxRhs = RhoVPos > 0 && Model.TracerOnly ? Surfaces.SurfaceFluxTracer(Model.RhoVPos) :
+      RhoVPos > 0 && State == "Moist" ?
       Surfaces.SurfaceFlux(Phys,Param,Model.RhoThPos,Model.RhoPos,Model.RhoVPos) :
+      RhoVPos > 0 ? Surfaces.SurfaceFluxPassive(Phys,Param,Model.RhoThPos,Model.RhoPos,Model.RhoVPos) :
       Surfaces.SurfaceFlux(Phys,Param,Model.RhoThPos,Model.RhoPos)
   end
   if Turbulence
     # TKE closure of CGSEM, rho e at TkePos, see DGSEM.TkeDGKernel!
-    (TkePos == Model.NumV + 1 && NumTr >= 1) || error("Turbulence needs the TKE as the first tracer, TkePos = NumV + 1")
+    (Model.NumV < TkePos <= Model.NumV + NumTr) || error("Turbulence needs the TKE as a tracer, NumV < TkePos <= NumV + NumTr")
     Model.TurbulenceSource = Models.TKEModel{FTB}(LMax=FTB(MixingLength))
   end
   if KConst > 0
     Model.Eddy = Surfaces.ConstKoefficient()(KConst)
   elseif EddyScheme == "Bulk"
-    Model.Eddy = Surfaces.BulkKoefficient()(Param,Phys)
+    Model.Eddy = Surfaces.BulkKoefficient()(Param,Phys,parsed_args["EddyZa"])
   else
-    Model.Eddy = Surfaces.SimpleKoefficient()(Param,Phys)
+    Model.Eddy = Surfaces.SimpleKoefficient()(Param,Phys,parsed_args["EddyZa"])
   end
 end
 

@@ -26,12 +26,14 @@ function JacGPU!(U,fac,CG,Metric,Phys,Cache,JCache,Global,Equation::Models.Equat
 
   if Global.Model.VerticalDiffusion || Global.Model.VerticalDiffusionMom
     KJacTransportKernel! = JacTransportKernel!(backend,group)
-    @views KJacTransportKernel!(JCache.JDiff,JCache.JDiffMom,U[:,:,:,1],Cache.KV,Metric.dz,ndrange=ndrange)
+    @views KJacTransportKernel!(JCache.JDiff,JCache.JDiffMom,U[:,:,:,1],Cache.KV,Metric.dz,Metric.AreaV,
+      Metric.M,ndrange=ndrange)
   end  
   if Global.Model.SurfaceFluxMom
     groupS = min(NumG, 256)
     KJacDragKernel! = JacDragKernel!(backend,groupS)
-    KJacDragKernel!(JCache.JDrag,Global.SurfaceData.Data,Global.LandUseData.DragFac,Metric.dz,ndrange=NumG)
+    KJacDragKernel!(JCache.JDrag,Global.SurfaceData.Data,Global.LandUseData.DragFac,Metric.AreaV,Metric.M,
+      ndrange=NumG)
   end
   if Global.Model.Turbulence
     copyto!(JCache.JDiss,Cache.DTke)
@@ -105,7 +107,10 @@ end
 # Iz+1/2 is KV[1,Iz,IC]. JDiff: scalars rho*q with the flux rho*K dq/dz; JDiffMom: velocities
 # with the tendency (1/rho) d/dz(rho*K du/dz). Storage: [2,i] diagonal of row i, [1,i+1] upper
 # entry of row i, [3,i-1] lower entry of row i.
-@kernel inbounds = true function JacTransportKernel!(JDiff,JDiffMom,@Const(Rho),@Const(KV),@Const(dz))
+# the operator of VerticalDiffusionScalarKernel! (flux form, interface areas AreaV, assembled
+# layer masses M)
+@kernel inbounds = true function JacTransportKernel!(JDiff,JDiffMom,@Const(Rho),@Const(KV),@Const(dz),
+  @Const(AreaV),@Const(M))
   Iz,IC = @index(Global, NTuple)
 
   Nz = @uniform @ndrange()[1]
@@ -115,27 +120,30 @@ end
     FT = eltype(JDiff)
     RhoI = Rho[1,Iz,IC]
     dzI = dz[Iz,IC]
-    KFm = Iz > 1 ? FT(2) * KV[1,Iz-1,IC] / (dz[Iz-1,IC] + dzI) : FT(0)
-    KFp = Iz < Nz ? FT(2) * KV[1,Iz,IC] / (dzI + dz[Iz+1,IC]) : FT(0)
-    Diag = (KFm + KFp) / (RhoI * dzI)
+    invM = FT(1) / (M[Iz,IC,1] + M[Iz,IC,2])
+    KFm = Iz > 1 ? FT(2) * KV[1,Iz-1,IC] / (dz[Iz-1,IC] + dzI) * AreaV[Iz,IC] * invM : FT(0)
+    KFp = Iz < Nz ? FT(2) * KV[1,Iz,IC] / (dzI + dz[Iz+1,IC]) * AreaV[Iz+1,IC] * invM : FT(0)
+    Diag = (KFm + KFp) / RhoI
     JDiff[2,Iz,IC] = Diag
     JDiffMom[2,Iz,IC] = Diag
     if Iz < Nz
-      JDiff[1,Iz+1,IC] = -KFp / (Rho[1,Iz+1,IC] * dzI)
-      JDiffMom[1,Iz+1,IC] = -KFp / (RhoI * dzI)
+      JDiff[1,Iz+1,IC] = -KFp / Rho[1,Iz+1,IC]
+      JDiffMom[1,Iz+1,IC] = -KFp / RhoI
     end
     if Iz > 1
-      JDiff[3,Iz-1,IC] = -KFm / (Rho[1,Iz-1,IC] * dzI)
-      JDiffMom[3,Iz-1,IC] = -KFm / (RhoI * dzI)
+      JDiff[3,Iz-1,IC] = -KFm / Rho[1,Iz-1,IC]
+      JDiffMom[3,Iz-1,IC] = -KFm / RhoI
     end
   end
 end
 
-@kernel inbounds = true function JacDragKernel!(JDrag,@Const(SurfaceData),@Const(DragFac),@Const(dz))
+@kernel inbounds = true function JacDragKernel!(JDrag,@Const(SurfaceData),@Const(DragFac),@Const(AreaV),
+  @Const(M))
   IC, = @index(Global, NTuple)
   NumG = @uniform @ndrange()[1]
   if IC <= NumG
-    JDrag[IC] = DragFac[IC] * SurfaceData[Surfaces.CMPos,IC] * SurfaceData[Surfaces.UaPos,IC] / dz[1,IC]
+    JDrag[IC] = DragFac[IC] * SurfaceData[Surfaces.CMPos,IC] * SurfaceData[Surfaces.UaPos,IC] *
+      AreaV[1,IC] / (M[1,IC,1] + M[1,IC,2])
   end
 end
 

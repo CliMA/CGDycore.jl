@@ -500,6 +500,8 @@ function (profile::ColumnCartExample)(Param,Phys)
       pi_ex = FT(1) - Grav * z / (Cpd * Th0)
     end
     pLoc = p0 * pi_ex^(Cpd / Rd)
+    # theta perturbation at the pressure of the unperturbed column
+    Th += Param.ThAmp * exp(-(z - Param.zTh)^2 / (FT(2) * Param.sigmaTh^2))
     T = Th * pi_ex
     Rho = pLoc / (Rd * T)
     IE = Thermodynamics.InternalEnergyW(FT(1),FT(0),FT(0),T,Phys)
@@ -1439,6 +1441,76 @@ function (::HeldSuarezMoistExample)(Param,Phys;Friction=true,TAuxPos=2,Cartesian
     T = Aux[TAuxPos]
     DeltaT =  kT * (T - Teq)
     F[5]  += - U[5] / T * DeltaT 
+  end
+  return profile, Force
+end
+
+Base.@kwdef struct HeldSuarezMoistCartExample <: Example end
+
+@inline LatitudeBox(y,Ly) = eltype(y)(0.5 * pi) - abs(eltype(y)(pi) * y / Ly - eltype(y)(0.5 * pi))
+
+# moist Held-Suarez in a doubly periodic box (ParamHeldSuarezMoistCart): an atmosphere at rest
+# with the (virtual) temperature 1 K below the sea surface temperature of TJ16 at the latitude
+# phi(y), a lapse rate of 6.5 K/km up to an isothermal stratosphere of 210 K, hydrostatic in each
+# column, a zonal wind bump and the humidity of TJ16; forcing of TJ16 with phi(y), Rayleigh
+# friction on the horizontal velocity (Cartesian components, z vertical)
+function (::HeldSuarezMoistCartExample)(Param,Phys;Friction=true,TAuxPos=2)
+  @inline function profile(x,time)
+    FT = eltype(x)
+    lat = LatitudeBox(x[2],Param.Ly)
+    Z = max(x[3], FT(0))
+    Gamma = FT(0.0065)
+    TTrop = FT(210)
+    TS = Param.DeltaTS * exp(-FT(0.5) * lat^2 / Param.DeltaLat^2) + Param.TSMin - FT(1)
+    zT = (TS - TTrop) / Gamma
+    if Z <= zT
+      TempV = TS - Gamma * Z
+      Pressure = Phys.p0 * (TempV / TS)^(Phys.Grav / (Phys.Rd * Gamma))
+    else
+      TempV = TTrop
+      Pressure = Phys.p0 * (TTrop / TS)^(Phys.Grav / (Phys.Rd * Gamma)) *
+        exp(-Phys.Grav * (Z - zT) / (Phys.Rd * TTrop))
+    end
+    if Pressure >= Param.p_t
+      qV = Param.q_0 * exp(-(lat / Param.lat_w)^4) *
+        exp(-((Pressure / Phys.p0 - FT(1)) * Phys.p0 / Param.p_w)^2)
+    else
+      qV = Param.q_t
+    end
+    qC = FT(0)
+    Rm = (FT(1) - qV) * Phys.Rd + qV * Phys.Rv
+    Cpm = (FT(1) - qV) * Phys.Cpd + qV * Phys.Cpv
+    Temperature = TempV * Phys.Rd / Rm
+    Rho = Pressure / (Phys.Rd * TempV)
+    Th = TempV * (Phys.p0 / Pressure)^(Rm / Cpm)
+    # zonal wind bump of Up at (Lx / 4, Ly / 4), radius Ly / 20, tapered with height
+    rP = sqrt((x[1] - FT(0.25) * Param.Lx)^2 + (x[2] - FT(0.25) * Param.Ly)^2) / (FT(0.05) * Param.Ly)
+    PertTaper = Z < Param.PertZ ? FT(1.0) - FT(3.0) * Z * Z / (Param.PertZ * Param.PertZ) +
+      FT(2.0) * Z * Z * Z / (Param.PertZ * Param.PertZ * Param.PertZ) : FT(0)
+    u = Param.Up * PertTaper * exp(-rP * rP)
+    IE = Thermodynamics.InternalEnergyW(FT(1.0),qV,qC,Temperature,Phys)
+    E = IE + FT(0.5) * u * u + Phys.Grav * Z
+    return (Rho,u,FT(0),FT(0),Th,E,IE,qV,qC)
+  end
+  @inline function Force(F,U,Aux,x)
+    FT = eltype(U)
+    p = Aux[1]
+    Sigma = p / Phys.p0
+    SigmaPowKappa = fast_powGPU(Sigma,Phys.kappa)
+    height_factor = max(FT(0), (Sigma - Param.sigma_b) / (FT(1) - Param.sigma_b))
+    lat = LatitudeBox(x[2],Param.Ly)
+    coslat = cos(lat)
+    sinlat = sin(lat)
+    kF = Friction ? Param.k_f * height_factor : FT(0)
+    F[2] += -kF * U[2]
+    F[3] += -kF * U[3]
+    kT = Param.k_a + (Param.k_s - Param.k_a) * height_factor * coslat * coslat * coslat * coslat
+    Teq = (Param.T_equator - Param.DeltaT_y * sinlat * sinlat -
+      Param.DeltaTh_z * log(Sigma) * coslat * coslat) * SigmaPowKappa
+    Teq = max(Param.T_min, Teq)
+    T = Aux[TAuxPos]
+    DeltaT =  kT * (T - Teq)
+    F[5]  += - U[5] / T * DeltaT
   end
   return profile, Force
 end

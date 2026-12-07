@@ -78,6 +78,10 @@ function InitialProfile!(backend,FTB,Model,Problem,Param,Phys,VelForm)
     Profile, = Examples.HeldSuarezDryExample()(Param,Phys,Model.RhoPos,Model.uPos,Model.vPos,
       Model.wPos,Model.RhoThPos,Model.pAuxPos,VelForm)
     Model.InitialProfile = Profile
+  elseif Problem == "HeldSuarezMoistCart"
+    Profile, Force = Examples.HeldSuarezMoistCartExample()(Param,Phys;Friction=!Model.SurfaceFluxMom)
+    Model.InitialProfile = Profile
+    Model.Force = Force
   elseif Problem == "HeldSuarezMoistSphere" || Problem == "HeldSuarezMoistSphereOro"
     # Rayleigh friction of Held-Suarez only without surface drag (Thatcher and Jablonowski 2016)
     # initial state of Thatcher and Jablonowski (2016, Appendix A) without orography
@@ -92,7 +96,7 @@ function InitialProfile!(backend,FTB,Model,Problem,Param,Phys,VelForm)
     Profile = Examples.StratifiedExample()(Param,Phys)
     Model.InitialProfile = Profile
     @show "Stratified"
-  elseif Problem == "ColumnCart"
+  elseif Problem == "ColumnCart" || Problem == "ColumnThetaCart"
     Profile = Examples.ColumnCartExample()(Param,Phys)
     Model.InitialProfile = Profile
   elseif Problem == "RotorCart"

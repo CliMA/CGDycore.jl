@@ -5,9 +5,6 @@ mutable struct CacheAuxStructDG{FT<:AbstractFloat,
                               IT3<:AbstractArray}
   Aux::AT4
   KV::AT3
-  # rows of the block Thomas algorithm of the vertical diffusion
-  bM::AT3
-  Crow::AT3
   # TKE: derivative of the sinks for the implicit diffusion solve
   DTke::AT3
   # horizontal interface fluxes without atomics: edge nodes whose element node
@@ -40,8 +37,6 @@ function CacheAuxStruct(backend,FT,FE::FiniteElements.DGElement,M,nz,Model,Grid)
                         typeof(SlotE)}(
     Aux,
     KV,
-    similar(KV),
-    similar(KV),
     KernelAbstractions.zeros(backend,FT,M,nz,NumI),
     FC,
     SlotE,

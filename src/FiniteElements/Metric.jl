@@ -97,6 +97,8 @@ mutable struct MetricCGStruct{FT<:AbstractFloat,
   M::AT3
   MMass::AT2
   nR::AT2
+  # assembled area of the layer interfaces, AreaV[Iz,ind] the face below layer Iz, Nz+1 the top
+  AreaV::AT2
 end
 
 # NumColumn = 4 for the Cartesian velocity frame: dXdxI[a,4] = J grad xi^a . n
@@ -116,6 +118,7 @@ function MetricCreate(backend,FT,nQuad,OPZ,NF,nz,NumG,::CGElement;NumColumn=3)
     M = KernelAbstractions.zeros(backend,FT,0,0,0)
     MMass = KernelAbstractions.zeros(backend,FT,0,0)
     nR = KernelAbstractions.zeros(backend,FT,0,0)
+    AreaV = KernelAbstractions.zeros(backend,FT,0,0)
     return MetricCGStruct{FT,
                         typeof(zP),
                         typeof(nS),
@@ -137,6 +140,7 @@ function MetricCreate(backend,FT,nQuad,OPZ,NF,nz,NumG,::CGElement;NumColumn=3)
         M,
         MMass,
         nR,
+        AreaV,
     )
 end
 
@@ -1719,7 +1723,16 @@ end
   end
 end
 
+# Cartesian grids: xS = (x, y) of the lowest node of the column
 function MetricLowerBoundary!(backend,Metric,FE::DGElement,Grid,NumberThreadGPU,::Grids.CartesianGrid)
+  XH = Array(Metric.X)
+  GlobH = Array(FE.Glob)
+  xSH = zeros(eltype(XH),size(Metric.xS))
+  for IF in axes(GlobH,2), ID in axes(GlobH,1)
+    xSH[1,GlobH[ID,IF]] = XH[ID,1,1,1,IF]
+    xSH[2,GlobH[ID,IF]] = XH[ID,1,2,1,IF]
+  end
+  copyto!(Metric.xS,xSH)
 end  
 
 function MetricLowerBoundary!(backend,Metric,FE::DGElement,Grid,NumberThreadGPU,::Grids.SphericalGrid)
@@ -1793,6 +1806,35 @@ function MassMatrix!(backend,FT,Metric,FE::CGElement,Exchange,NumberThreadGPU)
   @views Parallels.ExchangeData!(M[:,:,1],Exchange)
   @views Parallels.ExchangeData!(M[:,:,2],Exchange)
   Parallels.ExchangeData!(MMass,Exchange)
+
+  # face areas of the layer interfaces, assembled like M: the vertical fluxes of the boundary
+  # layer (diffusion, surface fluxes) are flux * AreaV / (M[:,:,1] + M[:,:,2]) like the vertical
+  # transport fluxes (for a flat layer AreaV / M = 1 / dz)
+  Metric.AreaV = KernelAbstractions.zeros(backend,FT,Nz+1,NumG)
+  KAreaVCGKernel! = AreaVCGKernel!(backend,group)
+  KAreaVCGKernel!(Metric.AreaV,Metric.dXdxI,Glob,ndrange=ndrange)
+  KernelAbstractions.synchronize(backend)
+  Parallels.ExchangeData!(Metric.AreaV,Exchange)
+end
+
+# |J grad xi_3| at the bottom (k = 1) and top (k = 2) of the layer, the interior interfaces get
+# the mean of both sides as the vertical mass flux of the transport kernels
+@kernel inbounds = true function AreaVCGKernel!(AreaV,@Const(dXdxI),@Const(Glob))
+  I,J,Iz,IF = @index(Global, NTuple)
+
+  N = @uniform @groupsize()[1]
+  Nz = @uniform @ndrange()[3]
+  NF = @uniform @ndrange()[4]
+
+  if Iz <= Nz && IF <= NF
+    FT = eltype(AreaV)
+    ID = I + (J - 1) * N
+    ind = Glob[ID,IF]
+    AB = sqrt(dXdxI[3,1,1,ID,Iz,IF]^2 + dXdxI[3,2,1,ID,Iz,IF]^2 + dXdxI[3,3,1,ID,Iz,IF]^2)
+    AT = sqrt(dXdxI[3,1,2,ID,Iz,IF]^2 + dXdxI[3,2,2,ID,Iz,IF]^2 + dXdxI[3,3,2,ID,Iz,IF]^2)
+    @atomic :monotonic AreaV[Iz,ind] += (Iz == 1 ? FT(1) : FT(0.5)) * AB
+    @atomic :monotonic AreaV[Iz+1,ind] += (Iz == Nz ? FT(1) : FT(0.5)) * AT
+  end
 end
 
 @kernel inbounds = true function MassCGKernel!(M,MMass,@Const(JJ),@Const(w),@Const(Glob))

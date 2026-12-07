@@ -285,6 +285,8 @@ Model.Rain = Rain
 Model.Source = Source
 Model.SurfaceFlux = SurfaceFlux
 Model.SurfaceFluxMom = SurfaceFluxMom
+Model.SurfaceRobin = parsed_args["SurfaceRobin"]
+Model.TracerOnly = parsed_args["TracerOnly"]
 Model.Thermo = Thermo
 Model.Curl = Curl
 Model.Stretch = Stretch
@@ -420,8 +422,14 @@ U = Examples.InitialConditions(backend,FTB,CG,Metric,Exchange,Phys,Global,Model.
 
 if Forcing
   pAuxPos > 0 || error("Forcing needs the pressure in the auxiliary fields, set pAuxPos=1")
-  Model.Force = Sources.HeldSuarezDryForcing()(Param,Model.RhoPos,Model.uPos,Model.vPos,
+  # moist Held-Suarez: the forcing of Thatcher and Jablonowski (2016) from InitialProfile! with the
+  # temperature of the moist pressure law (Aux[2]), as in DriverDG; the dry forcing would relax
+  # the virtual temperature p / (rho Rd)
+  if !((Problem == "HeldSuarezMoistSphere" || Problem == "HeldSuarezMoistSphereOro" ||
+    Problem == "HeldSuarezMoistCart") && State == "Moist")
+    Model.Force = Sources.HeldSuarezDryForcing()(Param,Model.RhoPos,Model.uPos,Model.vPos,
       Model.wPos,Model.RhoThPos,Model.pAuxPos,Examples.VelocityS())
+  end
 end
 
 #Coriolis, in the Cartesian velocity frame as Cartesian vectors
@@ -575,7 +583,7 @@ if Model.SurfaceFlux || Model.VerticalDiffusion || Model.SurfaceFluxMom || Model
     error("SurfaceFlux, VerticalDiffusion, SurfaceFluxMom or VerticalDiffusionMom need a SurfaceScheme, choose MOST or Bulk")
   elseif SurfaceScheme == "MOST"
     @show "SurfaceScheme MOST"
-    SurfaceFluxValues = Surfaces.MOSurfaceFlux()(Surfaces.Businger(),Phys,Model.RhoPos,Model.uPos,
+    SurfaceFluxValues = Surfaces.MOSurfaceFlux()(Surfaces.Businger{FTB}(),Phys,Model.RhoPos,Model.uPos,
       Model.vPos,Model.wPos,Model.RhoThPos,Global.LandUseData.z0M,Global.LandUseData.z0H;
       Gustiness=FTB(Gustiness))
     Model.SurfaceFluxValues = SurfaceFluxValues
@@ -584,9 +592,15 @@ if Model.SurfaceFlux || Model.VerticalDiffusion || Model.SurfaceFluxMom || Model
   end
 end
 if Model.SurfaceFlux
-  if RhoVPos > 0  
+  if RhoVPos > 0 && Model.TracerOnly
+    # only the tracer at RhoVPos gets the surface flux (transport test)
+    Model.SurfaceFluxRhs = Surfaces.SurfaceFluxTracer(Model.RhoVPos)
+  elseif RhoVPos > 0 && State == "Moist"
     Model.SurfaceFluxRhs = Surfaces.SurfaceFlux(Phys,Param,Model.RhoThPos,Model.RhoPos,Model.RhoVPos)
-  else  
+  elseif RhoVPos > 0
+    # dry state with RhoVPos: passive tracer at RhoVPos (no feedback on mass and theta)
+    Model.SurfaceFluxRhs = Surfaces.SurfaceFluxPassive(Phys,Param,Model.RhoThPos,Model.RhoPos,Model.RhoVPos)
+  else
     Model.SurfaceFluxRhs = Surfaces.SurfaceFlux(Phys,Param,Model.RhoThPos,Model.RhoPos)
   end  
 end
@@ -599,9 +613,9 @@ if Model.VerticalDiffusion || Model.VerticalDiffusionMom
   elseif KConst > 0
     Model.Eddy = Surfaces.ConstKoefficient()(KConst)
   elseif EddyScheme == "Bulk"
-    Model.Eddy = Surfaces.BulkKoefficient()(Param,Phys)
+    Model.Eddy = Surfaces.BulkKoefficient()(Param,Phys,parsed_args["EddyZa"])
   else
-    Model.Eddy = Surfaces.SimpleKoefficient()(Param,Phys)
+    Model.Eddy = Surfaces.SimpleKoefficient()(Param,Phys,parsed_args["EddyZa"])
   end
 end
 

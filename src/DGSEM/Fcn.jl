@@ -91,6 +91,10 @@ function FcnSplit!(F,U,DG,Metric,Phys,CacheAux,Exchange,Global)
 
   RiemannNonLinH(Model.RiemannSolver,F,U,Aux,CacheAux,DG,Metric,Grid,NumberThreadGPU,NV,NAUX)
 
+  # boundary layer in flux form (surface fluxes at the bottom face, vertical diffusion, TKE), like
+  # the interface fluxes before the division by the mass matrix
+  SurfaceFluxDG!(F,UI,Aux,CacheAux.KV,CacheAux.DTke,DG,Metric,Phys,Global)
+
   ScaleMassMatrix!(F,DG,Metric,Grid,NumberThreadGPU,NV)
   if Model.Coriolis
     Sources.Coriolis!(Cor,F,U,Aux,DG,Metric,NumberThreadGPU)
@@ -103,8 +107,6 @@ function FcnSplit!(F,U,DG,Metric,Phys,CacheAux,Exchange,Global)
   if Model.Forcing
     Sources.Forcing!(Force,F,U,Aux,DG,Metric,NumberThreadGPU)  
   end
-
-  SurfaceDG!(F,UI,Aux,CacheAux.KV,CacheAux.DTke,DG,Metric,Phys,Global)
 
   if Model.Dimension == 2
     @. F[:,:,:,3] = 0   

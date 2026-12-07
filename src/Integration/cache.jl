@@ -5,7 +5,7 @@ function CacheJac(backend,FT,M,nz,Model,FE::FiniteElements.DGElement)
     JCache = DGSEM.JacTracer(backend,FT,M,nz,FE,JCache,Model.NumTr)
   end
   # vertical diffusion as a second factor after the solve of the dynamics (AMF)
-  if Model.JacVerticalDiffusion && (Model.VerticalDiffusion || Model.VerticalDiffusionMom)
+  if Model.VerticalDiffusion || Model.VerticalDiffusionMom
     JCache = DGSEM.JacDiff(backend,FT,M,nz,FE,JCache,Model.NumV + Model.NumTr)
   end
   return JCache

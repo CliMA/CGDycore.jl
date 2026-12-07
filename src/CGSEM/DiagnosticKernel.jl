@@ -235,7 +235,8 @@ end
   if IC <= NumG && Iz < Nz
     LenScale = eltype(KV)(100)
     pF = eltype(KV)(0.5) * (p[K,Iz,IC] + p[K,Iz+1,IC])
-    @views KV[K,Iz,IC] = Eddy(U[1,Iz,IC,:],Surf[:,IC],pF,dz[1,IC],LenScale) 
+    # z_a = dz_1 / 2 of the lowest layer, as in the surface flux
+    @views KV[K,Iz,IC] = Eddy(U[1,Iz,IC,:],Surf[:,IC],pF,eltype(KV)(0.5)*dz[1,IC],LenScale)
   end
 end
 
