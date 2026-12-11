@@ -300,6 +300,12 @@ Model.SurfaceFlux = SurfaceFlux
 Model.SurfaceFluxMom = SurfaceFluxMom
 Model.SurfaceRobin = parsed_args["SurfaceRobin"]
 Model.DiffusionTensor = parsed_args["DiffusionTensor"]
+Model.Radiation = parsed_args["Radiation"]
+if Model.Radiation == "Gray"
+  (Problem == "HeldSuarezMoistSphere" && State == "Moist" && SurfaceFlux) ||
+    error("Radiation Gray needs HeldSuarezMoistSphere, State Moist and SurfaceFlux (sea surface temperature)")
+  Model.RadiationParam = (TauE=Param.TauE, TauP=Param.TauP, FL=Param.FL)
+end
 Model.TracerOnly = parsed_args["TracerOnly"]
 Model.Thermo = Thermo
 Model.Curl = Curl
@@ -453,8 +459,9 @@ if Forcing
   elseif Problem == "HeldSuarezMoistSphere" && State == "Moist"
     # moist Held-Suarez of Thatcher and Jablonowski (2016) with the temperature of the moist
     # pressure law, Rayleigh friction on the tangential Cartesian velocity
+    # without the temperature relaxation for the gray radiation
     _, Model.Force = Examples.HeldSuarezMoistExample()(Param,Phys;Friction=!SurfaceFluxMom,
-      TAuxPos=Model.TAuxPos,Cartesian=true)
+      TAuxPos=Model.TAuxPos,Cartesian=true,Relax=Model.Radiation == "none")
   else
     Model.Force = Sources.HeldSuarezDryForcing()(Param,Model.RhoPos,Model.uPos,Model.vPos,
       Model.wPos,Model.RhoThPos,Model.pAuxPos,Examples.VelocityC())

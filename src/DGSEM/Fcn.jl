@@ -110,6 +110,7 @@ function FcnSplit!(F,U,DG,Metric,Phys,CacheAux,Exchange,Global)
   if Model.Forcing
     Sources.Forcing!(Force,F,U,Aux,DG,Metric,NumberThreadGPU)  
   end
+  RadiationDG!(F,U,Aux,CacheAux.Rad,DG,Metric,Phys,Global)
 
   if Model.Dimension == 2
     @. F[:,:,:,3] = 0   

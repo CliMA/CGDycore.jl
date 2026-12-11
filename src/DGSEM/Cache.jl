@@ -17,6 +17,8 @@ mutable struct CacheAuxStructDG{FT<:AbstractFloat,
   PtrS::IT1
   # gradient and slots of the 3-D diffusion (--DiffusionTensor), nothing otherwise
   Diff3D::Any
+  # gray radiation (--Radiation="Gray"), nothing otherwise
+  Rad::Any
 end
   
 function CacheAuxStruct(backend,FT,FE::FiniteElements.DGElement,M,nz,Model,Grid)
@@ -37,6 +39,7 @@ function CacheAuxStruct(backend,FT,FE::FiniteElements.DGElement,M,nz,Model,Grid)
     ivS, ivE = DiffusionRange(Model)
     Diff3D = Diffusion3DCache(backend,FT,M,nz,NumG,size(FC,3),ivE - ivS + 1)
   end
+  Rad = Model.Radiation == "Gray" ? GrayRadiationCache(backend,FT,M,nz,NumI,Model.RadiationParam) : nothing
   return CacheAuxStructDG{FT,
                         typeof(KV),
                         typeof(Aux),
@@ -50,6 +53,7 @@ function CacheAuxStruct(backend,FT,FE::FiniteElements.DGElement,M,nz,Model,Grid)
     IndS,
     PtrS,
     Diff3D,
+    Rad,
   )
 end
 

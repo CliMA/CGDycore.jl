@@ -139,6 +139,43 @@ by the surface drag. The sponge kernel passes
 views of $F$ and $U$ to the damping function instead of private arrays,
 which is required on Metal.
 
+### 4.1 Gray radiation (`--Radiation=Gray`)
+
+`src/DGSEM/Radiation.jl` replaces the temperature relaxation of TJ16 by the
+longwave gray radiation of Frierson, Held and Zurita-Gotor (2006). The
+shortwave is absorbed at the surface only; with the fixed TJ16 sea surface
+temperature $T_S$ it does not enter the atmosphere and is not computed (a
+slab ocean would need it). The drag is the surface momentum flux
+(`--SurfaceFluxMom`) with the vertical diffusion. With $\sigma = p/p_S$
+($p_S$ at the surface node) the optical depth is
+$$
+\tau = \tau_0(\varphi)\,\bigl(f_l\,\sigma + (1-f_l)\,\sigma^4\bigr),\qquad
+\tau_0 = \tau_{0e} + (\tau_{0p}-\tau_{0e})\sin^2\varphi ,
+$$
+$\tau_{0e} = 6$, $\tau_{0p} = 1.5$, $f_l = 0.1$ (`Param.TauE`, `TauP`, `FL`).
+The two-stream equations
+$$
+\frac{dU}{d\tau} = U - B,\qquad \frac{dD}{d\tau} = B - D,\qquad B = \sigma_{SB}T^4,
+\qquad U_S = \sigma_{SB}T_S^4,\quad D_{\rm top} = 0
+$$
+are integrated per column (one thread per column, `GrayFluxDGKernel!`) from
+node to node within each element with the exact transmission
+$t = e^{-\Delta\tau}$ and the mean $\bar B$ of the two nodes,
+$U_{k+1} = t\,U_k + (1-t)\,\bar B$ upward and the same for $D$ downward.
+Across an element face the fluxes are passed on unchanged, so the net flux
+$F = U - D$ is single valued at the faces. The heating is the derivative of
+the element polynomial,
+$$
+H_k = -\frac{2}{h}\sum_l D_{kl}F_l,\qquad
+\partial_t(\rho\theta)_k \mathrel{+}= \frac{(\rho\theta)_k}{T_k}\,\frac{H_k}{(\rho c_p)_k},
+$$
+$(\rho c_p) = \rho_d c_{pd} + \rho_v c_{pv} + \rho_c c_l$, at constant
+pressure as the TJ16 relaxation. With the GL weights the column integral
+$\sum_e\sum_k w_k\,h_e/2\,H_k = F_S - F_{\rm top}$ holds exactly
+(quadrature of the derivative of a polynomial of degree $M-1$), the energy
+of the column changes only by the fluxes at the surface and the top. The
+radiation is explicit in every stage (time scales of hours).
+
 ## 5 Saturation adjustment
 
 After every step each node is adjusted with the saturation adjustment of
@@ -845,6 +882,8 @@ uniform grids work with all physics.
 
 ## References
 
+- D. M. W. Frierson, I. M. Held, P. Zurita-Gotor, A gray-radiation
+  aquaplanet moist GCM. Part I, J. Atmos. Sci. 63, 2548–2566 (2006).
 - C. Frère, C. Carton de Wiart, K. Hillewaert, P. Chatelain,
   G. Winckelmans, Application of wall-models to discontinuous Galerkin LES,
   Phys. Fluids 29, 085111 (2017).

@@ -47,5 +47,6 @@ include("Cache.jl")
 include("Condensation.jl")
 include("BoundaryLayer.jl")
 include("Diffusion3D.jl")
+include("Radiation.jl")
 
 end

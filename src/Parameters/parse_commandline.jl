@@ -361,6 +361,11 @@ function parse_commandline()
     arg_type = String
     default = "none"
 
+    "--Radiation"
+    help = "Radiation: none, Gray (longwave gray radiation of Frierson et al. 2006 with the fixed sea surface temperature, replaces the temperature relaxation of HeldSuarezMoistSphere; DGSEM)"
+    arg_type = String
+    default = "none"
+
     "--SurfaceScheme"
     help = "Surface scheme (MOST, Bulk: Reed and Jablonowski 2012 coefficients and K profile)"
     arg_type = String

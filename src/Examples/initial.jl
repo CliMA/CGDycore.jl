@@ -1325,8 +1325,8 @@ Base.@kwdef struct HeldSuarezMoistExample <: Example end
 
 # TAuxPos: position of the temperature in Aux (CGSEM 2, DGSEM Model.TAuxPos); Cartesian: the
 # velocity has Cartesian components (DGSEM), the profile returns them and the friction acts on
-# the tangential part
-function (::HeldSuarezMoistExample)(Param,Phys;Friction=true,TAuxPos=2,Cartesian=false)
+# the tangential part; Relax = false: no temperature relaxation (gray radiation)
+function (::HeldSuarezMoistExample)(Param,Phys;Friction=true,TAuxPos=2,Cartesian=false,Relax=true)
   @inline function profile(x,time)
     FT = eltype(x)
     (lon,lat,R)= Grids.cart2sphere(x[1],x[2],x[3])
@@ -1433,6 +1433,7 @@ function (::HeldSuarezMoistExample)(Param,Phys;Friction=true,TAuxPos=2,Cartesian
       F[2] += -kF * U[2]
       F[3] += -kF * U[3]
     end
+    Relax || return
     kT = Param.k_a + (Param.k_s - Param.k_a) * height_factor * coslat * coslat * coslat * coslat
     Teq = (Param.T_equator - Param.DeltaT_y * sinlat * sinlat -
       Param.DeltaTh_z * log(Sigma) * coslat * coslat) * SigmaPowKappa
