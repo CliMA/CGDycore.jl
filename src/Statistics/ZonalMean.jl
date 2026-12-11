@@ -5,6 +5,11 @@
 # Precipitation is the condensation rate of the large-scale condensation with immediate
 # fall-out (Rain = 1): RelCloud * max(rho_v - rho_vs(T), 0), summed over the column, or with
 # --TypeMicrophysics="Adjustment" the condensed mass of the last step (CGSEM.Condensation).
+# DGSEM (ZonalMeanStructDG): the levels are the M nodes of each of the nz elements, weights
+# J wZ wH, the Cartesian momentum is turned into (east, north, up) components, the surface
+# fluxes are taken at the surface node (--SurfaceRobin, T_S without pressure reduction).
+# Clock is the model time since the start; it goes on when the time stepper is called again
+# with the time starting from zero (bench runs in chunks).
 const ZonalLevelNames = ["u","v","w","T","theta","qv","p","uu","vv","uv","vT","rh","qc"]
 const ZonalSurfNames = ["precip","evap","shf","ustar","TS","cwv"]
 
@@ -13,8 +18,15 @@ mutable struct ZonalMeanStruct
   Interval::Float64
   StartTime::Float64
   NextTime::Float64
+  Clock::Float64
+  LastTime::Float64
+  M::Int
+  Cart::Bool
   Bin::Vector{Int}
+  Lon::Vector{Float64}
+  Lat::Vector{Float64}
   W::Matrix{Float64}
+  WZ::Matrix{Float64}
   WS::Vector{Float64}
   Sum::Array{Float64,3}
   SumW::Matrix{Float64}
@@ -29,7 +41,6 @@ function ZonalMeanStruct(Metric,nz,Hours,StartDays,FileName;nLat=90)
   MMassH = Array(Metric.MMass)
   dzH = Array(Metric.dz)
   NumG = size(xS,2)
-  Bin = [clamp(floor(Int,(xS[2,ic] + pi / 2) / pi * nLat) + 1,1,nLat) for ic = 1 : NumG]
   W = zeros(nz,NumG)
   WS = zeros(NumG)
   for ic = 1 : NumG
@@ -38,14 +49,51 @@ function ZonalMeanStruct(Metric,nz,Hours,StartDays,FileName;nLat=90)
     end
     WS[ic] = W[1,ic] / dzH[1,ic]
   end
+  return ZonalMeanStruct(xS,1,false,W,dzH[1:nz,:],WS,nz,Hours,StartDays,FileName,nLat)
+end
+
+# DGSEM: columns of the horizontal nodes 1:NumI, M = OrdPolyZ + 1 nodes per element
+function ZonalMeanStructDG(DG,Metric,nz,Hours,StartDays,FileName;nLat=90)
+  NumI = DG.NumI
+  M = DG.V.OrdPolyZ + 1
+  xS = Array(Metric.xS)[:,1:NumI]
+  JH = Array(Metric.J)
+  dzH = Array(Metric.dz)
+  wZ = Array(DG.V.wZ)
+  wH = Array(DG.w)
+  Glob = Array(DG.Glob)
+  N = length(wH)
+  WH = zeros(DG.NumG)
+  for IF in axes(Glob,2), j = 1 : N, i = 1 : N
+    WH[Glob[i + (j - 1) * N,IF]] = wH[i] * wH[j]
+  end
+  W = zeros(nz * M,NumI)
+  WZ = zeros(nz * M,NumI)
+  WS = zeros(NumI)
+  for ic = 1 : NumI
+    for iz = 1 : nz, K = 1 : M
+      W[(iz - 1) * M + K,ic] = wZ[K] * JH[K,iz,ic] * WH[ic]
+      WZ[(iz - 1) * M + K,ic] = 0.5 * wZ[K] * dzH[iz,ic]
+    end
+    # surface area 2 J / h at the lowest node times the horizontal weight
+    WS[ic] = 2 * JH[1,1,ic] / dzH[1,ic] * WH[ic]
+  end
+  return ZonalMeanStruct(xS,M,true,W,WZ,WS,nz * M,Hours,StartDays,FileName,nLat)
+end
+
+function ZonalMeanStruct(xS,M,Cart,W,WZ,WS,nLev,Hours,StartDays,FileName,nLat)
+  NumG = size(W,2)
+  Bin = [clamp(floor(Int,(xS[2,ic] + pi / 2) / pi * nLat) + 1,1,nLat) for ic = 1 : NumG]
   StartTime = 86400.0 * max(StartDays,0)
-  return ZonalMeanStruct(nLat,3600.0 * Hours,StartTime,StartTime,Bin,W,WS,
-    zeros(nz,nLat,length(ZonalLevelNames)),zeros(nz,nLat),
+  return ZonalMeanStruct(nLat,3600.0 * Hours,StartTime,StartTime,0.0,0.0,M,Cart,Bin,
+    xS[1,1:NumG],xS[2,1:NumG],W,WZ,WS,zeros(nLev,nLat,length(ZonalLevelNames)),zeros(nLev,nLat),
     zeros(nLat,length(ZonalSurfNames)),zeros(nLat),0,FileName)
 end
 
 function ZonalMeanSample!(ZM::ZonalMeanStruct,time,U,p,SurfaceData,Metric,Phys,Model)
-  if time + 1.0e-6 < ZM.NextTime
+  ZM.Clock += time > ZM.LastTime ? time - ZM.LastTime : time
+  ZM.LastTime = time
+  if ZM.Clock + 1.0e-6 < ZM.NextTime
     return
   end
   ZM.NextTime += ZM.Interval
@@ -57,45 +105,58 @@ function ZonalMeanSample!(ZM::ZonalMeanStruct,time,U,p,SurfaceData,Metric,Phys,M
   RhoVPos = Model.RhoVPos
   RhoCPos = Model.RhoCPos
   RelCloud = Model.RelCloud
-  nz = size(UH,2)
+  M = ZM.M
+  nz = size(ZM.W,1) ÷ M
   kappa = Phys.Rd / Phys.Cpd
-  for ic in axes(UH,3)
+  for ic in eachindex(ZM.Bin)
     ib = ZM.Bin[ic]
+    slon, clon = sincos(ZM.Lon[ic])
+    slat, clat = sincos(ZM.Lat[ic])
     Precip = 0.0
     CWV = 0.0
-    for iz = 1 : nz
-      Rho = UH[1,iz,ic,1]
-      RhoV = RhoVPos > 0 ? UH[1,iz,ic,RhoVPos] : 0.0
-      RhoC = RhoCPos > 0 ? UH[1,iz,ic,RhoCPos] : 0.0
+    for iz = 1 : nz, K = 1 : M
+      iL = (iz - 1) * M + K
+      Rho = UH[K,iz,ic,1]
+      RhoV = RhoVPos > 0 ? UH[K,iz,ic,RhoVPos] : 0.0
+      RhoC = RhoCPos > 0 ? UH[K,iz,ic,RhoCPos] : 0.0
       RhoD = Rho - RhoV - RhoC
-      pL = pH[1,iz,ic]
+      pL = pH[K,iz,ic]
       T = pL / (Phys.Rd * RhoD + Phys.Rv * RhoV)
-      u = UH[1,iz,ic,2]
-      v = UH[1,iz,ic,3]
-      w = UH[1,iz,ic,4]
-      RH = RhoV * Phys.Rv * T / Thermodynamics.fpws(T,Phys)
-      Val = (u,v,w,T,UH[1,iz,ic,5] / Rho,RhoV / Rho,pL,u * u,v * v,u * v,v * T,RH,RhoC / Rho)
-      Wi = ZM.W[iz,ic]
-      for iv in eachindex(Val)
-        ZM.Sum[iz,ib,iv] += Wi * Val[iv]
+      if ZM.Cart
+        m1 = UH[K,iz,ic,2] / Rho
+        m2 = UH[K,iz,ic,3] / Rho
+        m3 = UH[K,iz,ic,4] / Rho
+        u = -slon * m1 + clon * m2
+        v = -slat * clon * m1 - slat * slon * m2 + clat * m3
+        w = clat * clon * m1 + clat * slon * m2 + slat * m3
+      else
+        u = UH[K,iz,ic,2]
+        v = UH[K,iz,ic,3]
+        w = UH[K,iz,ic,4]
       end
-      ZM.SumW[iz,ib] += Wi
+      RH = RhoV * Phys.Rv * T / Thermodynamics.fpws(T,Phys)
+      Val = (u,v,w,T,UH[K,iz,ic,5] / Rho,RhoV / Rho,pL,u * u,v * v,u * v,v * T,RH,RhoC / Rho)
+      Wi = ZM.W[iL,ic]
+      for iv in eachindex(Val)
+        ZM.Sum[iL,ib,iv] += Wi * Val[iv]
+      end
+      ZM.SumW[iL,ib] += Wi
       if RhoVPos > 0
         if PrecipH === nothing
           RhoVS = Thermodynamics.fpws(T,Phys) / (Phys.Rv * T)
-          Precip += RelCloud * max(RhoV - RhoVS,0.0) * dzH[iz,ic]
+          Precip += RelCloud * max(RhoV - RhoVS,0.0) * ZM.WZ[iL,ic]
         end
-        CWV += RhoV * dzH[iz,ic]
+        CWV += RhoV * ZM.WZ[iL,ic]
       end
     end
     if PrecipH !== nothing
       Precip = PrecipH[ic]
     end
-    # surface fluxes as in Surfaces.SurfaceFlux
+    # surface fluxes as in Surfaces.SurfaceFlux, DG: surface node and T_S at the surface
     Rho1 = UH[1,1,ic,1]
     RhoV1 = RhoVPos > 0 ? UH[1,1,ic,RhoVPos] : 0.0
     T1 = pH[1,1,ic] / (Phys.Rd * (Rho1 - RhoV1) + Phys.Rv * RhoV1)
-    pS = pH[1,1,ic] + Rho1 * Phys.Grav * 0.5 * dzH[1,ic]
+    pS = ZM.Cart ? pH[1,1,ic] : pH[1,1,ic] + Rho1 * Phys.Grav * 0.5 * dzH[1,ic]
     TS = SD[Surfaces.TSurfPos,ic]
     Ua = SD[Surfaces.UaPos,ic]
     Evap = RhoVPos > 0 ? SD[Surfaces.CHPos,ic] * Ua * (SD[Surfaces.RhoVSurfPos,ic] - RhoV1) : 0.0
@@ -117,7 +178,7 @@ function ZonalMeanWrite(ZM::ZonalMeanStruct,time)
     return
   end
   Sum, SumW, SumS, SumWS = ZM.Sum, ZM.SumW, ZM.SumS, ZM.SumWS
-  if MPI.Initialized() && MPI.Comm_size(MPI.COMM_WORLD) > 1
+  if MPI.Initialized() && !MPI.Finalized() && MPI.Comm_size(MPI.COMM_WORLD) > 1
     comm = MPI.COMM_WORLD
     Sum = MPI.Reduce(Sum,+,comm;root=0)
     SumW = MPI.Reduce(SumW,+,comm;root=0)
@@ -142,7 +203,7 @@ function ZonalMeanWrite(ZM::ZonalMeanStruct,time)
   end
   open(ZM.FileName * ".txt","w") do io
     println(io,"nz $nz nLat $nLat nVar $nVar nSurf $(length(ZonalSurfNames)) samples $(ZM.nSample) ",
-      "start $(ZM.StartTime) end $time")
+      "start $(ZM.StartTime) end $(ZM.Clock)")
     println(io,"level ",join(ZonalLevelNames," "))
     println(io,"surface ",join(ZonalSurfNames," "))
     println(io,"lat bins: equal width from -90 to 90 degrees, level fields at model levels (not pressure)")
@@ -230,7 +291,7 @@ function WaterBudgetSample!(WB::WaterBudgetStruct,time,U,p,SurfaceData,Metric,Ph
     Sum[5] += WB.WS[ic] * Evap
     Sum[7] += WB.WS[ic]
   end
-  if MPI.Initialized() && MPI.Comm_size(MPI.COMM_WORLD) > 1
+  if MPI.Initialized() && !MPI.Finalized() && MPI.Comm_size(MPI.COMM_WORLD) > 1
     Sum = MPI.Reduce(Sum,+,MPI.COMM_WORLD;root=0)
     if MPI.Comm_rank(MPI.COMM_WORLD) > 0
       return

@@ -122,6 +122,16 @@ instabilities of the moist DG runs (a spurious initial flow with large
 vertical velocities). DG uses the deep-atmosphere geometry, so the balanced
 initial state is the deep one (`Param.Deep=true`).
 
+The Ullrich state with the default $T_{0E} = 310$ K, $T_{0P} = 240$ K puts
+air of 240 K over the 271 K SST at the poles. With the surface fluxes this
+gives a superadiabatic surface node and a spin-up of the polar lowest node
+(Section 14, step 2). The aquaplanet tests therefore use
+`CGPARAM="T0E=299,T0P=270"`: the surface air is at most 1 K colder than the
+SST (at the pole) and 4–10 K warmer between 30° and 60°; the state stays
+balanced, the initial jet is weaker (11.6 instead of 27.5 m/s). `CGPARAM`
+overrides any field of the parameter struct (`Examples.SetParameters`) in
+DriverDG and DriverCG.
+
 The forcing of TJ16 and of the Cartesian box `HeldSuarezMoistCart`
 ([Physics.md](Physics.md), Section 3) and the sponge layer are evaluated
 per node; with `--SurfaceFluxMom` the Rayleigh friction of TJ16 is replaced
@@ -221,6 +231,20 @@ $$
 
 where $A$ is the area factor of the column (the horizontal area of a node,
 which grows with height on the sphere).
+
+The operator is one-dimensional: each column of horizontal nodes is treated
+on its own, the derivative is taken along the vertical reference coordinate
+$\xi_3$ of the elements with $\partial/\partial z = (2/h)\,\partial/\partial\xi_3$, and $K$
+is a scalar. There are no horizontal derivatives and no metric cross terms
+($\partial\xi_{1,2}/\partial z$), so the implicit part is a block tridiagonal
+system per column (Section 9.3). On the sphere without terrain the $\xi_3$ lines are
+radial and $z$ is linear in $\xi_3$ in each element, so the operator is exact.
+With terrain it differentiates along the terrain-following $\xi_3$ lines
+(single-column approximation of boundary-layer schemes, good for slopes small
+against the horizontal variation of the fields); only the bottom-face flux uses
+the true surface normal and face area (Section 8). A 3-D diffusion
+$\nabla\cdot(\rho K\nabla\phi)$ with the full metric would need horizontal LDG
+gradients and couple the columns.
 
 ### 7.2 Discrete operator
 
@@ -547,6 +571,137 @@ $n_{\text{Panel}} = 32$. Results over 10 days:
   does not occur, with $\Delta t = 25$ s it is unchanged: the sensible heat
   flux into the bottom node of the DG element is the cause, not the time
   step or the condensation.
+
+### Aquaplanet step by step (2026-12-07 to 12-10)
+
+Three setups with the same physics: $n_{\text{Panel}} = 32$, horizontal order
+3, geometric stretching, $H = 30$ km, $\Delta t = 50$ s, `--RelaxH=1e-4`,
+$K = C|\mathbf{v}_S|\cdot 50$ m (`--EddyZa=50`), surface flux with the state of
+the surface node (DG, `--SurfaceRobin=true`) or of the lowest layer (CGSEM),
+no pressure shift of $T_S$, 10 days in 12 h chunks (`bench/cgtj16.sh`,
+`bench/dgtj16.sh`).
+
+| setup | vertical grid | columns | values per column | DOF per variable |
+|---|---|---|---|---|
+| CGSEM | 48 layers, 100 → 1500 m | 55 298 | 48 | 2.65 M |
+| DG order 1 | 48 elements, 100 → 1500 m | 98 304 | 96 | 9.44 M |
+| DG order 3 | 16 elements, 300 → 4000 m | 98 304 | 64 | 6.29 M |
+
+The left and right values at a DG element face are independent unknowns, so
+at the same $n_{\text{Panel}}$ DG has 1.78 times the horizontal DOF of CGSEM
+and 1.33 (order 3) or 2 (order 1) times the vertical DOF; these runs are not
+at comparable resolution. Comparable: DG with $n_{\text{Panel}} = 24$
+(6·24²·16 = 55 296 columns) and 64 values per column (order 1: 32 elements
+100 → 1500 m; order 3: 16 elements 300 → 4000 m).
+
+**Step 1: passive tracer** (`--State=Dry --NumTr=1 --TracerOnly=true`), surface
+flux and diffusion of the tracer only, flow identical in all runs. Evaporation
+in mm/day:
+
+| day | CGSEM | DG order 1 | DG order 3 ($z_a = L = 25$ m) | DG order 3 ($z_a = 50$ m) |
+|---|---|---|---|---|
+| 0.5 | 0.036 | 0.040 | 0.033 | 0.034 |
+| 2 | 0.049 | 0.032 | 0.024 | 0.034 |
+| 5 | 0.024 | 0.022 | 0.011 | 0.022 |
+| 10 | 0.071 | 0.069 | 0.035 | 0.068 |
+
+$E \propto L$: the flux is limited by the mixing $K$; with the fixed
+$z_a = 50$ m the three setups agree.
+
+**Step 2: moisture without condensation** (`--State=Moist --NumTr=2
+--Microphysics=false`, sensible and latent heat flux, $q_v$ diffusion).
+
+- Default initial state ($T_{0P} = 240$ K): the surface node at 65–90° becomes
+  8 K (CGSEM), 12 K (DG order 1) and 15 K (DG order 3) warmer in $\theta$
+  than the next node within one day. The lowest node spins up: DG order 3
+  from day 1.5 (118 m/s at 72°), DG order 1 from day 1.5 (57, then 102 m/s),
+  CGSEM from day 7.5 (37 m/s at 84°). $K \propto |\mathbf{v}_S|$ is small in
+  the weak polar winds and cannot remove the heat.
+- $T_{0E} = 299$ K, $T_{0P} = 270$ K: no polar spin-up ($\Delta\theta_{12} \le
+  4$ K). $E < 0$ on days 1–2.5 (the TJ16 humidity of about 13 g/kg at 30° is
+  above $q_s$ of the 286 K SST, vapour is deposited). From day 2.5 (DG) or 7
+  (CGSEM) the lowest node at the equator overturns ($|w|$ 0.4 m/s, wind
+  maximum 31–54 m/s at node 1, $\Delta q_{12}$ up to 12 g/kg), again in the
+  weak surface winds; without condensation only the vapour buoyancy and the
+  sensible heat drive it.
+
+**Step 3: with condensation** (saturation adjustment, `--CondRelaxTime=300`,
+$T_{0E} = 299$ K, $T_{0P} = 270$ K). All three stable for 10 days. Resolved
+convection at the equator starts on day 1 (DG) or 2.5–3 (CGSEM); the wind
+maximum moves to the equatorial upper troposphere (outflow), not to the
+lowest node. mm/day and m/s:
+
+| day | CGSEM $P$ / $E$ / $\max|w|$ | DG o1 $P$ / $E$ / $\max|w|$ | DG o3 $P$ / $E$ / $\max|w|$ |
+|---|---|---|---|
+| 1 | 0.44 / −0.04 / 0.003 | 0.84 / −0.04 / 2.5 | 1.44 / −0.05 / 2.5 |
+| 3 | 2.51 / 0.34 / 2.0 | 0.99 / 0.55 / 3.5 | 1.35 / 0.56 / 3.8 |
+| 5 | 1.09 / 0.90 / 1.2 | 1.29 / 0.78 / 3.5 | 1.38 / 0.86 / 3.9 |
+| 10 | 1.44 / 1.19 / 1.4 | 1.52 / 1.23 / 4.2 | 1.48 / 1.22 / 4.2 |
+
+$\max|\mathbf{v}_h|$ at day 10: 42, 50, 42 m/s. The maximal vertical Courant
+number $|w|\Delta t/(w_k h/2)$ is 0.2 (CGSEM), 1.1 (DG order 1) and 2.1 (DG
+order 3).
+
+**Cost** on one A100 (Float64), ms per time step (864 steps per 12 h chunk):
+
+| setup | step 1 | step 2 | step 3 | step 3 / step 1 | ns per DOF and step (step 3) |
+|---|---|---|---|---|---|
+| CGSEM | 39.0 | 45.6 | 47.0 | 1.20 | 17.7 |
+| DG order 1 | 88.7 | 160 | 163 | 1.83 | 17.2 |
+| DG order 3 | 39.3 | 58.8 | 59.9 | 1.52 | 9.5 |
+
+The condensation costs 1–3 %. From step 1 to 2 the number of variables grows
+from 6 to 7 (+17 %), which explains CGSEM; DG grows by 52 % (order 3) and
+83 % (order 1), so the moist parts of DG (moist pressure, diffusion of
+$\theta$ and $q_v$ in the AMF column solve) are more expensive than their
+share and need a profile. DG order 1 is slow because of its 3.6 times as many
+DOF, not because of its cost per DOF. The bench wrappers spend another 22–46 s
+per chunk on the diagnostics on the CPU and 4–6 min on start-up and
+compilation, 40 % of the wall time of these 10-day runs.
+
+**Comparable resolution** ($n_{\text{Panel}} = 24$, 64 values per column,
+step 3, 10 days):
+
+| setup | DOF per variable | $P$ / $E$ day 10 | $\max|\mathbf{v}_h|$ / $\max|w|$ | vertical Courant | ms per step |
+|---|---|---|---|---|---|
+| CGSEM ($n_{\text{Panel}}$ 32, 48 layers) | 2.65 M | 1.44 / 1.19 | 42 / 1.4 | 0.2 | 47.0 |
+| DG order 1 (32 elements, 100 → 1500 m) | 3.54 M | 1.25 / 1.12 | 40 / 3.1 | 0.52 | 46.9 |
+| DG order 3 (16 elements, 300 → 4000 m) | 3.54 M | 1.45 / 1.17 | 45 / 3.7 | 1.66 | 33.2 |
+
+At comparable resolution DG order 3 is 30 % cheaper per step than CGSEM and
+DG order 1 costs the same; convection starts on day 1 (DG) against day 2.5–3
+(CGSEM), the evaporation agrees within 2–6 %.
+
+**Profile** (Nsight Systems, DG order 3, $n_{\text{Panel}}$ 24, 144 steps,
+`bench/dgprof.sh`), GPU kernel time in ms per step, passive tracer (step 1)
+against moisture with condensation (step 3):
+
+| kernel | tracer | moist + condensation |
+|---|---|---|
+| column diffusion solve (AMF, `SolveDiffusionDGKernel!`) | 2.84 | 8.27 |
+| vertical diffusion right-hand side (`VerticalDiffusionDGKernel!`) | 1.32 | 3.91 |
+| volume fluxes | 4.71 | 5.54 |
+| Riemann fluxes, horizontal and vertical | 2.15 | 2.89 |
+| pressure and Exner function | 0.17 | 0.37 |
+| forcing | 1.37 | 0.94 |
+| saturation adjustment | – | 0.42 |
+| total | 22.1 | 32.8 |
+
+The wall time per step equals the kernel time, there is no launch overhead.
+The moist step costs 48 % more, two thirds of it in the vertical diffusion,
+which treats three fields ($\theta$, $q_v$, $q_c$) instead of one and is
+37 % of the step. $\rho q_c$ is diffused although it is zero with the
+saturation adjustment, kept for later microphysics with cloud water. The two
+diffusion kernels use one thread per column and loop over the fields and
+nodes, the memory access of neighbouring threads is 512 bytes apart (not
+coalesced); a thread per column and field would make them about 3 times
+faster (open).
+
+**Zonal means** (`--ZonalMeanHours`, `--StartAverageDays`) as for CGSEM
+(`Statistics.ZonalMeanStructDG`): the levels are the $M$ nodes of each
+element (OrdPolyZ + 1 per element), weights $J w_Z w_H$, the Cartesian
+momentum in east, north and up components, the surface fluxes at the surface
+node. The averaging clock goes on across the chunks of the bench runs.
 
 ### One-dimensional tracer column
 

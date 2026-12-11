@@ -66,7 +66,10 @@ quadrature of the discretization, so that $\mathrm{d}W/\mathrm{d}t = E - P$ clos
   Newtonian relaxation of $T$, Rayleigh friction below $\sigma_b = 0.7$ (`Friction=false`, in
   `DriverDG` with `--SurfaceFluxMom`), SST
   $T_s = \Delta T_s\exp(-\varphi^2/(2\Delta\varphi^2)) + T_{s,\min}$ (29 K, 271 K, 26°),
-  saturated surface humidity (`HeldSuarezMoistSurface`).
+  saturated surface humidity (`HeldSuarezMoistSurface`). The default $T_{0P} = 240$ K puts
+  cold air over the 271 K SST at the poles (polar spin-up of the lowest node with surface
+  fluxes); the aquaplanet tests use `CGPARAM="T0E=299,T0P=270"` (surface air at most 1 K
+  below the SST, still balanced), see [DGSEMPhysics.md](DGSEMPhysics.md), Sections 4 and 14.
 - `HeldSuarezMoistCart`: the same physics in a doubly periodic $f$-plane box
   ($L_x = L_y = 2\cdot10^7$ m, $f_0 = 1.03\cdot10^{-4}$ s⁻¹) with the latitude
   $\varphi(y) = \pi/2 - |\pi y/L_y - \pi/2|$ in the forcing and the SST

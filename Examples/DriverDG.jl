@@ -1,5 +1,5 @@
 import CGDycore:
-  Parameters as P, Thermodynamics, Examples, Sources, Parallels, Models, Grids, Surfaces,  Outputs, Integration, FiniteElements, DGSEM, CGSEM, DyCore
+  Parameters as P, Thermodynamics, Examples, Sources, Parallels, Models, Grids, Surfaces,  Outputs, Integration, FiniteElements, DGSEM, CGSEM, DyCore, Statistics
 using MPI
 using Base
 using CUDA
@@ -209,6 +209,10 @@ if Problem == "HeldSuarezMoistSphere" && !Param.Deep
   PT = typeof(Param)
   Param = PT(; merge(NamedTuple{fieldnames(PT)}(ntuple(i -> getfield(Param,i), fieldcount(PT))),
     (Deep = true,))...)
+end
+# override problem parameters, e.g. CGPARAM="T0E=299,T0P=270"
+if haskey(ENV,"CGPARAM")
+  Param = Examples.SetParameters(Param,ENV["CGPARAM"])
 end
 
 KernelAbstractions.synchronize(backend)
@@ -517,6 +521,10 @@ Global.Output.dTol = pi/30
 Global.Output.vtkFileName = vtkFileName
 Global.Output.hdf5FileName = hdf5FileName
 Global.Output.StartAverageDays = StartAverageDays
+if parsed_args["ZonalMeanHours"] > 0
+  Model.ZonalMean = Statistics.ZonalMeanStructDG(DG,Metric,nz,parsed_args["ZonalMeanHours"],
+    StartAverageDays,vtkFileName * "_zonal")
+end
 Global.vtkCache = Outputs.vtkStruct{FTB}(backend,Global.Output.OrdPrint,Global.Output.OrdPrintZ,Trans,DG,Metric,Global)
 
 # TimeStepper

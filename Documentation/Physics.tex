@@ -111,7 +111,11 @@ $\dd W/\dd t = E - P$ closes with the quadrature of the tracer mass.
   \code{Friction=false}, in \code{DriverDG} with \code{--SurfaceFluxMom}), sea surface
   temperature $T_s = \Delta T_s\exp(-\varphi^2/(2\Delta\varphi^2)) + T_{s,\min}$
   ($\Delta T_s = 29$\,K, $T_{s,\min} = 271$\,K, $\Delta\varphi = 26^\circ$),
-  saturated surface humidity (\code{HeldSuarezMoistSurface}).
+  saturated surface humidity (\code{HeldSuarezMoistSurface}). The default
+  $T_{0P} = 240$\,K puts cold air over the 271\,K SST at the poles (polar
+  spin-up of the lowest node with surface fluxes); the aquaplanet tests use
+  \code{CGPARAM="T0E=299,T0P=270"} (surface air at most 1\,K below the SST,
+  still balanced), see \code{DGSEMPhysics.tex}, Sections~4 and~14.
 \item \code{HeldSuarezMoistCart}: the same physics in a doubly periodic
   $f$-plane box ($L_x = L_y = 2\cdot10^7$\,m, $f_0 = 1.03\cdot10^{-4}$\,s$^{-1}$)
   with the latitude $\varphi(y) = \pi/2 - |\pi y/L_y - \pi/2|$ in the forcing
