@@ -15,6 +15,8 @@ mutable struct CacheAuxStructDG{FT<:AbstractFloat,
   SlotE::IT3
   IndS::IT1
   PtrS::IT1
+  # gradient and slots of the 3-D diffusion (--DiffusionTensor), nothing otherwise
+  Diff3D::Any
 end
   
 function CacheAuxStruct(backend,FT,FE::FiniteElements.DGElement,M,nz,Model,Grid)
@@ -30,6 +32,11 @@ function CacheAuxStruct(backend,FT,FE::FiniteElements.DGElement,M,nz,Model,Grid)
   copyto!(IndS,IndSCPU)
   PtrS = KernelAbstractions.zeros(backend,Int,length(PtrSCPU))
   copyto!(PtrS,PtrSCPU)
+  Diff3D = nothing
+  if Model.DiffusionTensor != "none" && (Model.VerticalDiffusion || Model.VerticalDiffusionMom)
+    ivS, ivE = DiffusionRange(Model)
+    Diff3D = Diffusion3DCache(backend,FT,M,nz,NumG,size(FC,3),ivE - ivS + 1)
+  end
   return CacheAuxStructDG{FT,
                         typeof(KV),
                         typeof(Aux),
@@ -42,6 +49,7 @@ function CacheAuxStruct(backend,FT,FE::FiniteElements.DGElement,M,nz,Model,Grid)
     SlotE,
     IndS,
     PtrS,
+    Diff3D,
   )
 end
 

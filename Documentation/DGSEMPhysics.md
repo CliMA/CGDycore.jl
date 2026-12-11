@@ -294,6 +294,53 @@ of the weights $w_k$ (alternating LDG fluxes), so the scheme is dissipative.
 A unit test (`DIFFTEST` in the test script) confirms conservation to
 $10^{-16}$ and the decay of $\sum w J\rho\phi^2$.
 
+### 7.4 Three-dimensional diffusion (`--DiffusionTensor`)
+
+`--DiffusionTensor=radial` or `isotropic` replaces the column operator in the
+right-hand side by the 3-D LDG discretization of
+
+$$
+\frac{\partial(\rho\phi)}{\partial t} = \nabla\cdot\left(\rho\,\mathbf{K}\,\nabla\phi\right),
+\qquad
+\mathbf{K} = K\,\mathbf{k}\mathbf{k}^T \ (\text{radial}),\quad
+\mathbf{K} = K\,\mathbf{I} \ (\text{isotropic}),
+$$
+
+$\mathbf{k}$ the radial unit vector on the sphere and $\mathbf{e}_z$ on
+Cartesian grids, $\rho K$ the nodal values of the bulk or TKE closure, $\phi$
+as in Section 7.1 (`DGSEM.Diffusion3DDG!`, `src/DGSEM/Diffusion3D.jl`). Both
+passes use the weak form of the dynamics, $D^W = -W^{-1}D^TW$ and the face
+factors $|J\nabla\xi_d|/w$ of the Riemann fluxes, on the element nodes with
+the metric terms $J a^d_j = J\,\partial\xi_d/\partial x_j$:
+
+$$
+\begin{aligned}
+J\sigma_j &= \sum_d D^W_d\,(J a^d_j\,\phi) + \sum_{\text{faces}} \pm\,\phi^*\,n_j\,\frac{|J\nabla\xi_d|}{w},
+\qquad \boldsymbol\sigma = \nabla\phi,\\
+\mathbf{q} &= \rho\,\mathbf{K}\,\boldsymbol\sigma,\\
+J\,\frac{\partial(\rho\phi)}{\partial t} &\mathrel{+}= \sum_d D^W_d\,(J\mathbf{a}^d\cdot\mathbf{q})
+  + \sum_{\text{faces}} \pm\,\mathbf{q}^*\cdot\mathbf{n}\,\frac{|J\nabla\xi_d|}{w},
+\end{aligned}
+$$
+
+with $+$ on the side the normal points away from. Alternating fluxes:
+$\phi^*$ from the left (horizontal faces) or lower side (vertical faces),
+$\mathbf{q}^*$ from the other side; at the boundaries $\phi^*$ is the inner
+value and $\mathbf{q}^*\cdot\mathbf{n} = 0$ (the surface fluxes stay the
+bottom-face flux of Section 8). The face fluxes are single valued, so
+$\sum J w\,\rho\phi$ is conserved, and for a positive semi-definite
+$\mathbf{K}$ the operator dissipates (the argument of Section 7.3 with
+$\mathbf{q}\cdot\boldsymbol\sigma \ge 0$). For radial $\mathbf{K}$ on a grid
+whose $\xi_3$ lines are along $\mathbf{k}$ (sphere or box without terrain)
+$J a^{1,2}\cdot\mathbf{k} = 0$ and the horizontal normals are orthogonal to
+$\mathbf{k}$, so the operator equals the column operator of Section 7.2;
+with terrain it contains the metric cross terms that the column operator
+leaves out. The AMF factor of the Rosenbrock stages keeps the column matrix
+$J_D$ of Section 9.1 (the horizontal parts are explicit, stable for
+$\Delta t \lesssim \Delta x_{\min}^2/K$). The element nodes on two edges are
+written through the slots of the Riemann fluxes (no atomics). One process
+only for now: the gradient and $\rho K$ of the halo nodes are not exchanged.
+
 ## 8 Surface fluxes as the flux at the bottom face
 
 The surface fluxes are not distributed over the lowest element as a volume

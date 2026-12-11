@@ -94,6 +94,9 @@ function FcnSplit!(F,U,DG,Metric,Phys,CacheAux,Exchange,Global)
   # boundary layer in flux form (surface fluxes at the bottom face, vertical diffusion, TKE), like
   # the interface fluxes before the division by the mass matrix
   SurfaceFluxDG!(F,UI,Aux,CacheAux.KV,CacheAux.DTke,DG,Metric,Phys,Global)
+  if CacheAux.Diff3D !== nothing
+    Diffusion3DDG!(F,U,CacheAux,DG,Metric,Grid,Global)
+  end
 
   ScaleMassMatrix!(F,DG,Metric,Grid,NumberThreadGPU,NV)
   if Model.Coriolis

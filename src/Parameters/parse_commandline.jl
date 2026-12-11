@@ -356,6 +356,11 @@ function parse_commandline()
     arg_type = Bool
     default = false
 
+    "--DiffusionTensor"
+    help = "DGSEM diffusion of VerticalDiffusion(Mom): none (column operator along the vertical element coordinate), radial (3-D LDG with K k k^T) or isotropic (3-D LDG with K I); the AMF factor keeps the column matrix"
+    arg_type = String
+    default = "none"
+
     "--SurfaceScheme"
     help = "Surface scheme (MOST, Bulk: Reed and Jablonowski 2012 coefficients and K profile)"
     arg_type = String

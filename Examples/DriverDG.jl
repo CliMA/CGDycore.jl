@@ -299,6 +299,7 @@ Model.SurfaceFlux = SurfaceFlux
   error("SurfaceFluxMom needs VerticalDiffusionMom in DGSEM")
 Model.SurfaceFluxMom = SurfaceFluxMom
 Model.SurfaceRobin = parsed_args["SurfaceRobin"]
+Model.DiffusionTensor = parsed_args["DiffusionTensor"]
 Model.TracerOnly = parsed_args["TracerOnly"]
 Model.Thermo = Thermo
 Model.Curl = Curl

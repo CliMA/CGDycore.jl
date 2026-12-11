@@ -329,7 +329,8 @@ function SurfaceFluxDG!(F,U,Aux,KV,DTke,DG,Metric,Phys,Global)
       Metric.NVV,FT(Phys.Grav),FT(Phys.Rv / Phys.Rd - 1),Model.TkePos,Model.RhoVPos,Model.RhoCPos,
       Val(M),Val(Model.SurfaceFluxMom),ndrange=ndrange)
   end
-  if Diff
+  # with --DiffusionTensor the 3-D operator Diffusion3DDG! follows in FcnSplit!
+  if Diff && Model.DiffusionTensor == "none"
     ivS, ivE = DiffusionRange(Model)
     KVerticalDiffusionDGKernel! = VerticalDiffusionDGKernel!(backend,group)
     KVerticalDiffusionDGKernel!(F,U,KV,Metric.J,Metric.dz,DG.V.DSZ,DG.V.wZ,ivS,ivE,Val(M),

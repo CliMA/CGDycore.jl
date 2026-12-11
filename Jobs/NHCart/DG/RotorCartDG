@@ -8,7 +8,7 @@
 # Documentation/DGSEMPhysics.md.
 # 2D: periodic in x (259.2 km, 400 m elements of order 4, 100 m mean node spacing) and in a thin
 # y slab. Vertical: elements of order 3, 30 m at the ground stretched to 300 m, top 15 km,
-# w damped above 10 km.
+# w damped above 10 km. dtau 0.05: at 0.1 the run goes NaN after about 25 steps.
 julia --project Examples/DriverDG.jl \
   --Problem="RotorCart" \
   --Discretization="DG" \
@@ -49,8 +49,8 @@ julia --project Examples/DriverDG.jl \
   --BoundarySN="Period" \
   --BoundaryBT="" \
   --SimHours=3 \
-  --dtau=0.1 \
-  --dtauSmall=0.1 \
+  --dtau=0.05 \
+  --dtauSmall=0.05 \
   --IntMethod="Rosenbrock" \
   --Table="SSP-Knoth" \
   --TopoS="AgnesiCartX" \
