@@ -29,8 +29,8 @@ function TimeStepper(IntMethod,dt,U,Fcn,Jac,FE,Exchange,Metric,Trans,Phys,Param,
   end  
 
 
-  # Simulation period
-  time=[0.0]
+  # Simulation period, from the start time (restart, chunks of the bench scripts)
+  time=[TimeStepper.StartTime]
   dtau = FT(TimeStepper.dtau)
   SimDays = TimeStepper.SimDays
   SimHours = TimeStepper.SimHours
@@ -49,12 +49,37 @@ function TimeStepper(IntMethod,dt,U,Fcn,Jac,FE,Exchange,Metric,Trans,Phys,Param,
   PrintInt=ceil((24*3600*PrintDays+3600*PrintHours+60*PrintMinutes+PrintSeconds+PrintTime)/dtau)
 
   StartAverageTime = StartAverageDays * 3600 * 24
-  if StartAverageTime >= 0 && StartAverageTime < SimTime
+  # averaging if it starts before the end of this call (the time goes on from StartTime)
+  Average = StartAverageTime >= 0 && StartAverageTime < TimeStepper.StartTime + SimTime
+  if Average
     UAver = KernelAbstractions.zeros(backend,FT,size(U))
     @. UAver = 0
     iAv = 1
+    # the average of the restart the run started from
+    iAvR = Outputs.RestartReadAverage!(UAver,FE,Grid,Global)
+    iAvR > 0 && (iAv = iAvR)
   end
   PrintStartInt=0
+
+  # restart every RestartTime, at the end and before the end of the Slurm job
+  Restart = Output.RestartTime > 0
+  if Restart
+    RL = Outputs.RestartLayout(backend,Grid)
+    RestartInt = max(round(Int,Output.RestartTime/dtau),1)
+    WallEnd = parse(Float64,get(ENV,"SLURM_JOB_END_TIME","Inf"))
+  end
+  RestartTimeLast = -1.0
+  UAverR = Average ? UAver : nothing
+  iAvW() = UAverR === nothing ? 0 : iAv
+  # the step is counted from time 0
+  function WriteRestart()
+    w = Outputs.RestartWriteState(Output.RestartDir,time[1],round(Int,time[1]/dtau),U,FE,Grid,Global,RL;
+      UAver=UAverR,iAv=iAvW())
+    RestartTimeLast = time[1]
+    if Proc == 1
+      @info "restart $(Outputs.RestartFileName(Output.RestartDir,time[1])) written in $(round(w,digits=2)) s"
+    end
+  end
 
   Outputs.unstructured_vtkSphere(U,Trans,FE,Metric,Phys,Global,VelForm,Grid.Form,Proc,ProcNumber;Thermo=Aux,KV=KV)
 
@@ -96,12 +121,30 @@ function TimeStepper(IntMethod,dt,U,Fcn,Jac,FE,Exchange,Metric,Trans,Phys,Param,
       if Proc == 1
         @info "Iteration: $i took $Δt, $percent% complete"
       end
+      if Restart
+        # every 10 steps, all ranks stop if one is near the end of the job (Base.time(): Unix time)
+        Stop = false
+        if mod(i,10) == 0
+          Stop = MPI.Allreduce(Int(WallEnd - Base.time() < Output.RestartWallMargin), max,
+            MPI.COMM_WORLD) > 0
+        end
+        if mod(i,RestartInt) == 0 || Stop
+          WriteRestart()
+        end
+        if Stop
+          Proc == 1 && @info "stop at time $(time[1]) s, end of the Slurm job in less than $(Output.RestartWallMargin) s"
+          break
+        end
+      end
     end
   end  
+  if Restart && RestartTimeLast != time[1]
+    WriteRestart()
+  end
+  TimeStepper.StartTime = time[1]
   @. @views U[:,:,FE.BoundaryDoF,3] = FT(0)  
   Outputs.unstructured_vtkSphere(U,Trans,FE,Metric,Phys,Global,VelForm,Grid.Form,Proc,ProcNumber;Thermo=Aux,KV=KV)
-  if StartAverageTime >= 0 && StartAverageTime < SimTime
-    Outputs.unstructured_vtkSphere(UAver,Trans,FE,Metric,Phys,Global,Proc,ProcNumber;Thermo=Aux)
+  if Average
     Outputs.unstructured_vtkSphere(UAver,Trans,FE,Metric,Phys,Global,VelForm,Grid.Form,Proc,ProcNumber;Thermo=Aux,KV=KV)
   end  
   if Global.Model.ZonalMean !== nothing

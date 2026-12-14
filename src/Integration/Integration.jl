@@ -10,6 +10,7 @@ import ..CGSEM
 import ..DGSEM
 
 using KernelAbstractions
+using MPI
 using KernelAbstractions: @atomic, @atomicswap, @atomicreplace
 using KernelAbstractions.Extras: @unroll
 using StaticArrays

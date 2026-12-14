@@ -542,6 +542,11 @@ Global.Output.dTol = pi/30
 Global.Output.vtkFileName = vtkFileName
 Global.Output.hdf5FileName = hdf5FileName
 Global.Output.StartAverageDays = StartAverageDays
+# restart (Documentation/RestartPlan.md)
+Global.Output.RestartTime = 3600 * parsed_args["RestartHours"]
+Global.Output.RestartDir = isempty(parsed_args["RestartDir"]) ? vtkFileName * "_restart" : parsed_args["RestartDir"]
+Global.Output.RestartKeep = parsed_args["RestartKeep"]
+Global.Output.RestartWallMargin = parsed_args["RestartWallMargin"]
 if parsed_args["ZonalMeanHours"] > 0
   Model.ZonalMean = Statistics.ZonalMeanStructDG(DG,Metric,nz,parsed_args["ZonalMeanHours"],
     StartAverageDays,vtkFileName * "_zonal")
@@ -678,6 +683,9 @@ else
   error("IntMethod = $IntMethod is not available for DGSEM")
 end
 
+if !isempty(parsed_args["RestartRead"])
+  Outputs.RestartReadState!(parsed_args["RestartRead"],U,DG,Grid,Global)
+end
 Integration.TimeStepper(MethodInt,dt,U,Fcn,Jac,DG,Exchange,Metric,
   Trans,Phys,Param,Grid,Global,Grid.Type,VelForm)
 

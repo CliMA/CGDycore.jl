@@ -226,7 +226,7 @@ mutable struct WaterBudgetStruct
   FileName::String
 end
 
-function WaterBudgetStruct(Metric,nz,Hours,FileName)
+function WaterBudgetStruct(Metric,nz,Hours,FileName;append=false)
   MH = Array(Metric.M)
   MMassH = Array(Metric.MMass)
   dzH = Array(Metric.dz)
@@ -241,7 +241,8 @@ function WaterBudgetStruct(Metric,nz,Hours,FileName)
     end
     WS[ic] = W[1,ic] / dzH[1,ic]
   end
-  if !MPI.Initialized() || MPI.Comm_rank(MPI.COMM_WORLD) == 0
+  # after a restart the lines are appended to the file of the run before
+  if !append && (!MPI.Initialized() || MPI.Comm_rank(MPI.COMM_WORLD) == 0)
     open(FileName,"w") do io
       println(io,"# time[d] vapour[kg] condensate[kg] drymass[kg] P[kg/s] E[kg/s] Pacc[kg] area[m^2] vapour_noweights[kg]")
     end

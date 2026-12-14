@@ -36,6 +36,31 @@ function parse_commandline()
     arg_type = String
     default = "lz4"
 
+    "--RestartHours"
+    help = "Restart (ADIOS2, Documentation/RestartPlan.md) every RestartHours hours and at the end of the run, 0: none"
+    arg_type = Float64
+    default = 0.0
+
+    "--RestartDir"
+    help = "Directory of the restarts, default vtkFileName * \"_restart\""
+    arg_type = String
+    default = ""
+
+    "--RestartKeep"
+    help = "Number of restarts kept in RestartDir"
+    arg_type = Int
+    default = 2
+
+    "--RestartWallMargin"
+    help = "Write a restart and stop when less than RestartWallMargin seconds are left in the Slurm job"
+    arg_type = Float64
+    default = 600.0
+
+    "--RestartRead"
+    help = "Start from this restart (a restart_*.bp file or a restart directory, then its newest restart); SimDays etc. count from its time"
+    arg_type = String
+    default = ""
+
     "--PressureGradient"
     help = "CGSEM horizontal pressure gradient: Standard (grad p / rho) or Split (matches the split theta transport, dry)"
     arg_type = String

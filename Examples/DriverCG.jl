@@ -713,8 +713,13 @@ if parsed_args["ZonalMeanHours"] > 0
 end
 if parsed_args["WaterBudgetHours"] > 0
   Model.WaterBudget = Statistics.WaterBudgetStruct(Metric,nz,parsed_args["WaterBudgetHours"],
-    vtkFileName * "_budget.txt")
+    vtkFileName * "_budget.txt";append=!isempty(parsed_args["RestartRead"]))
 end
+# restart (Documentation/RestartPlan.md)
+Global.Output.RestartTime = 3600 * parsed_args["RestartHours"]
+Global.Output.RestartDir = isempty(parsed_args["RestartDir"]) ? vtkFileName * "_restart" : parsed_args["RestartDir"]
+Global.Output.RestartKeep = parsed_args["RestartKeep"]
+Global.Output.RestartWallMargin = parsed_args["RestartWallMargin"]
 Global.Output.OutputType = OutputType
 Global.Output.OutputCompression = OutputCompression
 Global.vtkCache = Outputs.vtkStruct{FTB}(backend,Global.Output.OrdPrint,Global.Output.OrdPrintZ,Trans,CG,Metric,Global)
@@ -759,6 +764,9 @@ elseif IntMethod == "RungeKuttaEx" || IntMethod == "RungeKutta"
   Fcn = (CGSEM.Fcn!,)
   dt = dtau
 end  
+if !isempty(parsed_args["RestartRead"])
+  Outputs.RestartReadState!(parsed_args["RestartRead"],U,CG,Grid,Global)
+end
 Integration.TimeStepper(MethodInt,dt,U,Fcn,CGSEM.JacGPU!,CG,Exchange,Metric,
     Trans,Phys,Param,Grid,Global,Grid.Type,Model.Equation)
 
