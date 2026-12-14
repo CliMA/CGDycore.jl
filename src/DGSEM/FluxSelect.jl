@@ -109,8 +109,13 @@ function SetFluxesConservative!(Model,FT,FluxDG,DensityMeanDG,InterfaceFluxDG,Pa
 end
 
 # Vector invariant form (rho, v, rho theta), arXiv:2610.05820. The Exner
-# pressure is kept in Aux at ExnerAuxPos.
+# pressure is kept in Aux at ExnerAuxPos. State Moist: rho theta is the moist
+# theta_m = T_v (p0/p)^kappa_m (as Conservative), Pi = (p/p0)^kappa_d is the dry
+# Exner pressure of the moist pressure and the pressure gradient takes the density
+# potential temperature theta_rho = p / (Rd rho Pi) at ThRhoAuxPos,
+# (1/rho) grad p = cpd theta_rho grad Pi.
 const ExnerAuxPos = 3
+const ThRhoAuxPos = 5
 
 function SetFluxesVectorInvariant!(Model,FT,FluxDG,InterfaceFluxDG,Phys,pAuxPos,GPAuxPos,cS)
   if (Model.RhoPos,Model.uPos,Model.vPos,Model.wPos,Model.RhoThPos) != (1,2,3,4,5) || Model.NumV != 5
@@ -118,6 +123,13 @@ function SetFluxesVectorInvariant!(Model,FT,FluxDG,InterfaceFluxDG,Phys,pAuxPos,
   end
   if Model.NumAux < ExnerAuxPos || ExnerAuxPos in (pAuxPos,GPAuxPos)
     error("VectorInvariant keeps the Exner pressure at Aux position $ExnerAuxPos, use NumAux >= $ExnerAuxPos")
+  end
+  if Model.State == "Moist"
+    Model.NumAux < ThRhoAuxPos &&
+      error("VectorInvariant with State Moist keeps theta_rho at Aux position $ThRhoAuxPos, use NumAux >= $ThRhoAuxPos")
+    ThRhoPos = ThRhoAuxPos
+  else
+    ThRhoPos = 0
   end
 
   if Model.ThetaMeanDG == "Log"
@@ -136,7 +148,7 @@ function SetFluxesVectorInvariant!(Model,FT,FluxDG,InterfaceFluxDG,Phys,pAuxPos,
   end
 
   if FluxDG == "VectorInvariant"
-    FluxAverage = VectorInvariantFlux()(Val(ExnerAuxPos),Val(GPAuxPos),FT(Phys.Cpd),ThMean)
+    FluxAverage = VectorInvariantFlux()(Val(ExnerAuxPos),Val(GPAuxPos),Val(ThRhoPos),FT(Phys.Cpd),ThMean)
   else
     error("FluxDG = $FluxDG is not available for ModelType VectorInvariant, use VectorInvariant")
   end
@@ -144,7 +156,7 @@ function SetFluxesVectorInvariant!(Model,FT,FluxDG,InterfaceFluxDG,Phys,pAuxPos,
   Model.FluxAverageV = FluxAverage
 
   if InterfaceFluxDG == "RiemannVectorInvariant"
-    Model.RiemannSolver = RiemannVectorInvariant()(Val(pAuxPos),Val(ExnerAuxPos),Val(GPAuxPos),
+    Model.RiemannSolver = RiemannVectorInvariant()(Val(pAuxPos),Val(ExnerAuxPos),Val(GPAuxPos),Val(ThRhoPos),
       FT(Phys.Cpd),FT(Phys.Gamma),ThMean,cFix)
   else
     error("InterfaceFluxDG = $InterfaceFluxDG is not available for ModelType VectorInvariant, use RiemannVectorInvariant")

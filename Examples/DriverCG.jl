@@ -57,7 +57,6 @@ Microphysics = parsed_args["Microphysics"]
 Sedimentation = parsed_args["Sedimentation"]
 TypeMicrophysics = parsed_args["TypeMicrophysics"]
 RelCloud = parsed_args["RelCloud"]
-CondRelaxTime = parsed_args["CondRelaxTime"]
 Rain = parsed_args["Rain"]
 #Orography
 TopoS = parsed_args["TopoS"]
@@ -525,7 +524,7 @@ end
 if Microphysics && TypeMicrophysics == "Adjustment"
   # saturation adjustment after every step instead of a tendency, see CGSEM.Condensation
   Model.Microphysics = false
-  Model.Condensation = CGSEM.Condensation(backend,FTB,CG.NumG,Phys,dtau;TauR=CondRelaxTime)
+  Model.Condensation = CGSEM.Condensation(backend,FTB,CG.NumG,Phys,dtau)
 elseif Microphysics
   if TypeMicrophysics == "SimpleMicrophysicsPot"
     MicrophysicsSource  = Models.SimpleMicrophysicsPot()(Phys,Model.RhoPos,Model.RhoThPos,

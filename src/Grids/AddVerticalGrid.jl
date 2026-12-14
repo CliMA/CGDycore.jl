@@ -204,3 +204,25 @@ function AddGeomStretchVerticalGrid!(Grid::GridStruct,nz::Int,H::Float64,dzBotto
   copyto!(dzetaGPU,dzeta)
   Grid.dzeta = dzetaGPU
 end
+
+# Exponential stretching for elements of order NSub: the faces of the nz*NSub layers of
+# AddExpStretchVerticalGrid! (dz_bottom, dz_top per layer), every NSub-th face kept, so the mean
+# node distance of the elements is the layer thickness of the nz*NSub layer grid (DG comparable
+# to a CG layer grid).
+function AddExpElemStretchVerticalGrid!(Grid::GridStruct,nz::Int,H::Float64,
+  dz_bottom::Float64,dz_top::Float64,NSub::Int)
+  AddExpStretchVerticalGrid!(Grid,nz*NSub,H,dz_bottom,dz_top)
+  zL = Array(Grid.z)
+  z = [zL[1 + NSub * (i - 1)] for i = 1 : nz + 1]
+  z[nz+1] = H
+  dzeta = z[2:end] .- z[1:end-1]
+  zP = 0.5 .* (z[2:end] .+ z[1:end-1])
+  backend = get_backend(Grid.z)
+  FT = eltype(Grid.z)
+  Grid.z = KernelAbstractions.zeros(backend,FT,nz+1)
+  copyto!(Grid.z,z)
+  Grid.zP = KernelAbstractions.zeros(backend,FT,nz)
+  copyto!(Grid.zP,zP)
+  Grid.dzeta = KernelAbstractions.zeros(backend,FT,nz)
+  copyto!(Grid.dzeta,dzeta)
+end

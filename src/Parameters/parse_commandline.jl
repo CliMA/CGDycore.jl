@@ -281,18 +281,13 @@ function parse_commandline()
     arg_type = Bool
     default = false
 
-    "--CondRelaxTime"
-    help = "Relaxation time [s] of the saturation adjustment (TypeMicrophysics Adjustment), at most dtau gives the full adjustment"
-    arg_type = Float64
-    default = 0.0
-
     "--TypeMicrophysics"
     help = "TypeMicrophysics (SimpleMicrophysicsPot, SimpleMicrophysicsIE, OneMomentMicrophysicsMoistEquil, Adjustment: saturation adjustment with immediate fall-out after every step)"
     arg_type = String
     default = ""
 
     "--RelCloud"
-    help = "Relaxation parameter [1/s] for cloud microphysics"
+    help = "Relaxation rate [1/s] of SimpleMicrophysicsPot towards saturation (Fischer-Burmeister)"
     arg_type = Float64
     default = 0.0
 
@@ -360,6 +355,31 @@ function parse_commandline()
     help = "DGSEM diffusion of VerticalDiffusion(Mom): none (column operator along the vertical element coordinate), radial (3-D LDG with K k k^T) or isotropic (3-D LDG with K I); the AMF factor keeps the column matrix"
     arg_type = String
     default = "none"
+
+    "--Smagorinsky"
+    help = "DGSEM Smagorinsky-Lilly diffusion (Conservative, needs VerticalDiffusion): rho K_h = rho (Cs dh)^2 s, rho K_v = rho (Cs dz)^2 s, s = max(sqrt(max(|S|^2 - N^2/Pr, 0)), SmagorinskyS0), Pr = 1/3, of momentum, theta and the tracers with the 3-D LDG operator; K_v is added to the boundary layer K"
+    arg_type = Bool
+    default = false
+
+    "--SmagorinskyCs"
+    help = "Smagorinsky constant"
+    arg_type = Float64
+    default = 0.2
+
+    "--SmagorinskyS0"
+    help = "Smagorinsky background rate [1/s], the lower bound of s without shear or in very stable air"
+    arg_type = Float64
+    default = 1.0e-5
+
+    "--HyperDDG"
+    help = "DGSEM horizontal hyperviscosity nu [m^4/s] of momentum, theta and the tracers (Conservative), F -= div_h(rho nu grad_h div_h grad_h phi), phi = U/rho; 0: off"
+    arg_type = Float64
+    default = 0.0
+
+    "--ImplicitVerticalAdvection"
+    help = "DGSEM: vertical advection (upwind DG with the frozen vertical mass flux) in the second AMF factor of the Rosenbrock stages together with the vertical diffusion, the right hand side stays as it is"
+    arg_type = Bool
+    default = false
 
     "--Radiation"
     help = "Radiation: none, Gray (longwave gray radiation of Frierson et al. 2006 with the fixed sea surface temperature, replaces the temperature relaxation of HeldSuarezMoistSphere; DGSEM)"
@@ -532,7 +552,7 @@ function parse_commandline()
     default = false
 
     "--StretchType"
-    help = "Type of grid stretching, ICON, Exp, Geom"
+    help = "Type of grid stretching, ICON, Exp, Geom, ExpElem (DG: Exp faces of nz*OrdPolyZ layers, every OrdPolyZ-th kept)"
     arg_type = String
     default = ""
 

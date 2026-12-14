@@ -53,7 +53,33 @@ end
   end
 end
 
-function FillCoeffVI!(Th,Al,Rm,Ps,Pi,Cs,U,Phys,SoundSpeedDG)
+# State Moist: rho theta = rho theta_m of the moist pressure law (Models.MoistDG), Pi =
+# (p/p0)^kappa_d, Ps = cpd theta_rho with theta_rho = p / (Rd rho Pi) as in the fluxes,
+# Al = dPi / drhotheta_m = kappa_d / (1 - kappa_m) Pi / rhotheta_m
+@kernel inbounds = true function CoeffVIMoistKernel!(Th,Al,Rm,Ps,Pi,Cs,@Const(U),Pressure,Cpd,Rd,Rv,
+  Cpv,Cpl,Kappa,invp0,Gamma,cFix,RhoVPos,RhoCPos)
+  i,iz,ID = @index(Global, NTuple)
+  ND = @uniform @ndrange()[3]
+  if ID <= ND
+    FT = eltype(Th)
+    Rho = U[i,iz,ID,1]
+    RhoTh = U[i,iz,ID,5]
+    RhoV = U[i,iz,ID,RhoVPos]
+    RhoC = RhoCPos > 0 ? U[i,iz,ID,RhoCPos] : FT(0)
+    p, = Pressure(Rho,RhoTh,RhoV,RhoC)
+    RhoD = Rho - RhoV - RhoC
+    KappaM = (Rd * RhoD + Rv * RhoV) / (Cpd * RhoD + Cpv * RhoV + Cpl * RhoC)
+    PiLoc = (p * invp0)^Kappa
+    Th[i,iz,ID] = RhoTh
+    Al[i,iz,ID] = Kappa / (FT(1) - KappaM) * PiLoc / RhoTh
+    Rm[i,iz,ID] = Rho
+    Ps[i,iz,ID] = Cpd * p / (Rd * Rho * PiLoc)
+    Pi[i,iz,ID] = PiLoc
+    Cs[i,iz,ID] = cFix > 0 ? cFix : sqrt(Gamma * p / Rho)
+  end
+end
+
+function FillCoeffVI!(Th,Al,Rm,Ps,Pi,Cs,U,Phys,Model)
   backend = get_backend(Th)
   FT = eltype(Th)
   M, nz, ND = size(Th)
@@ -62,10 +88,16 @@ function FillCoeffVI!(Th,Al,Rm,Ps,Pi,Cs,U,Phys,SoundSpeedDG)
   Rdp0 = FT(Phys.Rd) / FT(Phys.p0)
   p0   = FT(Phys.p0)
   Gamma = FT(Phys.Cpd) / FT(Phys.Cvd)
-  cFix = SoundSpeedDG == "Fixed" ? FT(Phys.cS) : zero(FT)
+  cFix = Model.SoundSpeedDG == "Fixed" ? FT(Phys.cS) : zero(FT)
   NDG = max(1,min(div(256,M*nz),ND))
-  KCoeffVIKernel! = CoeffVIKernel!(backend,(M,nz,NDG))
-  KCoeffVIKernel!(Th,Al,Rm,Ps,Pi,Cs,U,Cpd,ex,Rdp0,p0,Gamma,cFix;ndrange=(M,nz,ND))
+  if Model.State == "Moist"
+    KCoeffVIMoistKernel! = CoeffVIMoistKernel!(backend,(M,nz,NDG))
+    KCoeffVIMoistKernel!(Th,Al,Rm,Ps,Pi,Cs,U,Model.Pressure,Cpd,FT(Phys.Rd),FT(Phys.Rv),FT(Phys.Cpv),
+      FT(Phys.Cpl),FT(Phys.kappa),FT(1)/p0,Gamma,cFix,Model.RhoVPos,Model.RhoCPos;ndrange=(M,nz,ND))
+  else
+    KCoeffVIKernel! = CoeffVIKernel!(backend,(M,nz,NDG))
+    KCoeffVIKernel!(Th,Al,Rm,Ps,Pi,Cs,U,Cpd,ex,Rdp0,p0,Gamma,cFix;ndrange=(M,nz,ND))
+  end
 end
 
 ################################################################################

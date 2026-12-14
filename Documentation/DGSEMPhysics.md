@@ -110,6 +110,41 @@ pressure law of [Physics.md](Physics.md) (Section 2), per node. The
 temperature is stored in the auxiliary field `TAuxPos` for the forcing, the
 surface and the diagnostics.
 
+### 3.1 Moist vector invariant form
+
+The vector invariant form (`--ModelType=VectorInvariant`) writes the pressure
+gradient as `cpd θ ∇Π` with the dry Exner pressure. With moisture (2026-12-12)
+the prognostic `ρθ` is the same `θ_m = T_v (p0/p)^κm`, `κm = Rm/cpm`, as in the
+conservative form (`Models.MoistDG`). A reversible adiabatic parcel conserves
+`θ_m`, so `(ρθ)_t + ∇·(ρθ v)` has no adiabatic source, and the physics
+(condensation, radiation, surface, initial state) is that of the conservative
+form. For any mixture `(1/ρ) ∇p = Rd T_v ∇ln p`, so with the dry Exner
+pressure of the moist pressure
+
+    Π = (p/p0)^κd,   θ_ρ = p / (Rd ρ Π) = T_v (p0/p)^κd = θ_m (p/p0)^(κm−κd),
+
+    (1/ρ) ∇p = cpd θ_ρ ∇Π
+
+exactly; the form `(Rd cpm/Rm) θ_m ∇Π_m − cpm T ln(p/p0) ∇κm` with the moist
+`Π_m = (p/p0)^κm` is the same, the `∇κm` term is hidden in `θ_ρ`.
+`DGSEM.PressureExner!` stores `Π` at `ExnerAuxPos = 3` and `θ_ρ` at
+`ThRhoAuxPos = 5` (`--NumAux=5`). The volume flux and the Riemann solver
+take `cpd θ_ρ^num [[Π]]` with the mean of `θ_ρ` (`--ThetaMeanDG`), the flux of
+`ρθ` keeps the mean of `θ_m`. The HDG Jacobian takes `Ps = cpd θ_ρ`, `Π` and
+`dΠ/d(ρθ_m) = κd/(1 − κm) Π/(ρθ_m)` at every node, the sound speed
+`sqrt(γ p/ρ)` with the moist `p`.
+
+A first version (2026-12-12) carried `θ_ρ` as prognostic variable with the dry
+pressure law and the source `ρθ_ρ (κd − κm)(cpm/cvm) ∇·v`, which is active
+wherever there is vapour. With `∇·v` from the element polynomial (strong form,
+`w = 0` at the ground only weak) it doubled the jump of θ at the lowest node
+(2.95 K instead of 1.48 K after 12 h); without the source the jump was that of
+the conservative form. It was replaced by the diagnostic `θ_ρ` above.
+
+`U[2:4]` are velocities: the surface exchange state is not divided by ρ; the
+momentum physics (surface stress, momentum diffusion, TKE) is not available
+with the moist vector invariant form (the driver stops).
+
 ## 4 Initial state and forcing
 
 The DG initial conditions take the velocity components 2:4 of the profile
@@ -176,14 +211,23 @@ $\sum_e\sum_k w_k\,h_e/2\,H_k = F_S - F_{\rm top}$ holds exactly
 of the column changes only by the fluxes at the surface and the top. The
 radiation is explicit in every stage (time scales of hours).
 
-## 5 Saturation adjustment
+## 5 Large-scale condensation
 
-After every step each node is adjusted with the saturation adjustment of
-[Physics.md](Physics.md) (Section 2; `CondensationDGKernel!` in
-`DGSEM/Condensation.jl`, one thread per column). The column precipitation
-adds the condensed mass $C_k$ with the vertical quadrature weights,
-$P = \sum_{\text{elements}}\sum_k C_k\,w_k h/2$, the quadrature of the
-tracer mass, so that $\mathrm{d}W/\mathrm{d}t = E - P$ closes.
+Two options, both as in CGSEM ([Physics.md](Physics.md), Section 2):
+
+- `--TypeMicrophysics=SimpleMicrophysicsPot` (`--RelCloud`, `--Rain`):
+  relaxation towards saturation with the Fischer–Burmeister function as a
+  tendency in every stage, `MicrophysicsDGKernel!` in `DGSEM/Condensation.jl`
+  calls `Models.SimpleMicrophysicsPot` at every node after the division by
+  the mass matrix (temperature from `Aux` at `TAuxPos`). Needs a `RhoCPos`.
+- `--TypeMicrophysics=Adjustment`: full saturation adjustment after every
+  step (`CondensationDGKernel!`, one thread per column). The column
+  precipitation adds the condensed mass $C_k$ with the vertical quadrature
+  weights, $P = \sum_{\text{elements}}\sum_k C_k\,w_k h/2$, the quadrature of
+  the tracer mass, so that $\mathrm{d}W/\mathrm{d}t = E - P$ closes.
+
+The relaxation inside the adjustment (`--CondRelaxTime`) was removed
+(2026-12-11).
 
 ## 6 Surface layer
 
@@ -378,6 +422,60 @@ $\Delta t \lesssim \Delta x_{\min}^2/K$). The element nodes on two edges are
 written through the slots of the Riemann fluxes (no atomics). One process
 only for now: the gradient and $\rho K$ of the halo nodes are not exchanged.
 
+### 7.5 Smagorinsky–Lilly diffusion (`--Smagorinsky`)
+
+DG has no horizontal diffusion apart from the upwind Riemann fluxes. In the
+TJ16 comparison (2026-12-13) resolved convection starts on day 1 in DG and on
+day 2.5–3 in CGSEM; CGSEM with the hyperviscosity reduced from 1e15 to 1e14
+(1e13) starts on day 1–1.5 (day 1). The surface condition, the vertical order
+and the momentum form do not change the onset. `--Smagorinsky=true`
+(conservative form, needs `--VerticalDiffusion`) adds an eddy diffusion of
+momentum, θ and the tracers with the 3-D LDG operator of 7.4. From the
+gradient of the first pass at every node
+
+    |S|² = 2 S:S,   S = (∇v + ∇vᵀ)/2,   N² = g/θ k·∇θ,
+    |S_h|² = 2 S_h:S_h,   S_h = P S P,   P = I − k kᵀ,
+    s_h = max(|S_h|, S0),   s_v = max( sqrt(max(|S|² − N²/Pr, 0)), S0 ),   Pr = 1/3,
+    K_h = (Cs Δh)² s_h,   K_v = (Cs Δz)² s_v,
+
+with `Cs` (`--SmagorinskyCs`, 0.2), the horizontal node spacing
+`Δh` = mean element length / (OrdPoly + 1), `Δz` = element height / M and the
+background rate `S0` (`--SmagorinskyS0`, 1e-5 1/s). `S0` keeps a small
+diffusion without shear and in very stable air, where the Lilly factor
+switches the Smagorinsky part off; in unstable air (N² < 0) `s_v` grows. The
+buoyancy term acts only in the vertical: a first version with one `s` for both
+directions went NaN within 1–1.5 days, the superadiabatic surface layer
+(N² ≈ −6e-4 s⁻², s ≈ 0.04 s⁻¹) gave `K_h ≈ 1.5e7` m²/s with `Δh`, far beyond
+the explicit limit. θ is the prognostic θ_m. The tensor is
+
+    K_T = K_h (I − k kᵀ) + (K_B + K_v) k kᵀ,
+
+`K_B` the boundary layer coefficient of 6, for the momentum only with
+`--VerticalDiffusionMom`. The momentum is diffused as `∇·(ρK_T ∇v)` of the
+Cartesian components. `ρ(K_B + K_v)` (`KV`) and the momentum value (`KM`)
+enter the column matrix of the AMF factor (9.1), the horizontal part is
+explicit (`K_h Δt/Δh²` is about 1e-5 for `s = S0`). Same K for momentum and
+scalars. One process only, like 7.4.
+
+### 7.6 Horizontal hyperviscosity (`--HyperDDG`)
+
+The counterpart of the CGSEM hyperviscosity (conservative form): with
+`ν` = `--HyperDDG` [m⁴/s] and `φ = U/ρ` (velocity, θ, tracers)
+
+    ψ = ∇_h·∇_h φ,          F −= ∇_h·(ρ ν ∇_h ψ),
+
+each as one pass of the LDG operator of 7.4 with the horizontal tensor
+`I − k kᵀ` (`DGSEM.HyperViscDG!`, `src/DGSEM/HyperViscosity.jl`). The first
+pass gives `J ψ` in the weak form, the nodal `ψ` follows from the diagonal
+mass matrix (`1/J`); the second pass reads `(ρ, ρψ)` like the state. Both
+passes are in flux form with single valued face fluxes, so `Σ J w U` is
+conserved. One coefficient for all components; the vector Laplacian of the
+Cartesian velocity is `∇(∇·v) − ∇×∇×v`, the same as equal `HyperDGrad` and
+`HyperDCurl` in CGSEM. Explicit; with the CGSEM value scaled by the fourth
+power of the node spacing (CGSEM nPanel 32 order 3 about 104 km, DG
+nPanel 20 order 4 about 93 km) `ν ≈ 6.4e14` corresponds to `1e15`. One
+process only.
+
 ## 8 Surface fluxes as the flux at the bottom face
 
 The surface fluxes are not distributed over the lowest element as a volume
@@ -490,6 +588,27 @@ sweep subtracts $b\,(c^T y^{\uparrow})$. One GPU thread handles one column
 (`SolveDiffusionDGKernel!`); with surface coupling the matrices differ
 between the variables, so the factorization is repeated per variable.
 The solver reproduces a dense solve to $5\cdot 10^{-15}$.
+
+### 9.4 Implicit vertical advection (`--ImplicitVerticalAdvection`)
+
+The vertical advection can be added to the second AMF factor, which then
+reads `R − γΔt (L + A)` in every column; the right hand side is unchanged.
+`A` is the strong DG form of `−∂(ρwφ)` with the vertical mass flux of the
+frozen state at the nodes, `G = J (2/dz) ρ k·v`, and upwind face values with
+`G* = (G_M^- + G_1^+)/2` (zero at the ground and the top):
+
+    (ρφ)_i' = −1/J_i [ Σ_l D_il G_l φ_l + δ_iM/w_M (G*_t φ*_t − G_M φ_M)
+                                        − δ_i1/w_1 (G*_b φ*_b − G_1 φ_1) ].
+
+With `wᵀD = e_Mᵀ − e_1ᵀ` (LGL) the column sum `Σ w_i J_i (ρφ)_i'` is the
+difference of the face fluxes, so the factor conserves mass like the
+diffusion. The upwind value from below couples row 1 to node M of the lower
+element, from above row M to node 1 of the upper element, the same pattern as
+the diffusion, so the block Thomas algorithm of 9.3 is kept; the element
+matrices are not symmetric and are factored with partial pivoting. Rows:
+momentum (conservative form, momentum K only with `--VerticalDiffusionMom` or
+Smagorinsky), θ and the tracers; in the vector invariant form θ and the
+tracers.
 
 ## 10 TKE closure
 
@@ -879,6 +998,40 @@ drag (subcell Courant number up to 3.2 in the lowest element); without
 momentum diffusion and drag it fails after 4.5 days. Before the
 $\rho$-dependence the runs failed after 3.5–4.4 days. Postponed until the
 uniform grids work with all physics.
+
+### Vertical grid comparable to CGSEM (2026-12-13/14)
+
+`--StretchType=ExpElem` (`Grids.AddExpElemStretchVerticalGrid!`): the
+exponential stretching of CGSEM for nz·OrdPolyZ layers, every OrdPolyZ-th
+face kept as element face. The mean node distance of the elements is then
+the layer thickness of the CGSEM grid. TJ16 standard of CGSEM (64 layers,
+30 m to 1500 m, $H$ = 30 km) gives 16 elements of order 4 with faces at 0,
+162, 443, 855, 1414 m, …, 65 nodes per column against 64 layers, lowest
+node distance 28 m (the former DG standard, 13 Geom elements of 400 m to
+4500 m, has 69 m and 53 nodes).
+
+TJ16 with condensation (SimpleMicrophysicsPot, $R_c = 10^{-3}$ s$^{-1}$),
+DG Conservative, nPanel 20, order 4/4, $\Delta t$ = 50 s, against CGSEM
+(nPanel 32, order 3, $\Delta t$ = 150 s, hyperviscosity $10^{15}$):
+
+- the difference $	heta$ of the two lowest levels was 1.5–1.9 K (unstable)
+  and −3.8 K (stable) with the Geom grid, 1.1 K and −2.2 K with ExpElem,
+  CGSEM 0.9–1.0 K and −2.3 K; the near-surface gradient is the same
+  ($pprox$ 0.03 K/m), the larger DG values were the larger node distance,
+  not missing vertical transport;
+- SST minus the air temperature of the lowest level (moist, $p = p_0(R_dho	heta/p_0)^{1/(1-\kappa_m)}$,
+  $T = p/(ho R_m)$): max / area mean / min 2.1 / −1.4 / −4.7 K (DG) and
+  2.6 / −1.6 / −5.4 K (CGSEM) at day 0.5, mean about +0.2 K (DG) and
+  +0.4 K (CGSEM) after day 10;
+- the onset of convection depends on the horizontal dissipation only:
+  DG without dissipation day 1, DG with `--HyperDDG=1e14` day 1.5–2, CGSEM
+  with $10^{15}$ day 2.5–3 ($10^{14}$: day 1–1.5, $10^{13}$: day 1). DG is stable
+  without horizontal dissipation; the dissipation is not needed for stability,
+  it delays the transition into convection. After day 3–5 all runs have
+  P = 1.2–1.6 mm/day (2 mm/day at day 25–30) and E = P from day 10; max $w$
+  is 2.5–4.5 m/s in DG and 1.1–1.3 m/s in CGSEM.
+- 30 days: both DG runs stable, CGSEM with $\Delta t$ = 150 s NaN between day 23
+  and 24 (the job file uses 100 s).
 
 ## References
 

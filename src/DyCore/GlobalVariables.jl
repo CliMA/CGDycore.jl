@@ -312,6 +312,12 @@ Base.@kwdef mutable struct ModelStruct{FT}
   SurfaceFluxMom::Bool
   SurfaceRobin::Bool
   DiffusionTensor::String
+  Smagorinsky::Bool
+  SmagorinskyCs::FT
+  SmagorinskyS0::FT
+  SmagorinskyDh::FT
+  HyperDDG::FT
+  ImplicitVerticalAdvection::Bool
   Radiation::String
   RadiationParam::Any
   TracerOnly::Bool
@@ -436,6 +442,15 @@ function ModelStruct{FT}() where FT <:AbstractFloat
   SurfaceFluxMom = false
   SurfaceRobin = false
   DiffusionTensor = "none"
+  # DGSEM Smagorinsky-Lilly (--Smagorinsky), Dh the horizontal node spacing
+  Smagorinsky = false
+  SmagorinskyCs = FT(0.2)
+  SmagorinskyS0 = FT(0)
+  SmagorinskyDh = FT(0)
+  # DGSEM horizontal hyperviscosity [m^4/s] (--HyperDDG)
+  HyperDDG = FT(0)
+  # DGSEM vertical advection in the AMF column factor (--ImplicitVerticalAdvection)
+  ImplicitVerticalAdvection = false
   Radiation = "none"
   RadiationParam = nothing
   TracerOnly = false
@@ -558,6 +573,12 @@ function ModelStruct{FT}() where FT <:AbstractFloat
    SurfaceFluxMom,
    SurfaceRobin,
    DiffusionTensor,
+   Smagorinsky,
+   SmagorinskyCs,
+   SmagorinskyS0,
+   SmagorinskyDh,
+   HyperDDG,
+   ImplicitVerticalAdvection,
    Radiation,
    RadiationParam,
    TracerOnly,

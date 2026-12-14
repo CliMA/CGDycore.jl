@@ -16,9 +16,25 @@
 # columns along k (sphere without terrain) the operator equals the column operator.
 # Element nodes on several edges (corners) are written through the slots of CacheAux (SlotE).
 # One process only (the gradient and K of the halo nodes are not exchanged).
+#
+# Smagorinsky-Lilly (--Smagorinsky, Conservative): from the gradient of v and theta of the first
+# pass at every node
+#   |S|^2 = 2 S:S, S = (grad v + grad v^T) / 2,  N^2 = g / theta k . grad theta,
+#   |S_h|^2 = 2 S_h:S_h, S_h = P S P, P = I - k k^T (horizontal deformation),
+#   s_h = max(|S_h|, S0),  s_v = max(sqrt(max(|S|^2 - N^2 / Pr, 0)), S0),  Pr = 1/3,
+#   rho K_h = rho (Cs dh)^2 s_h,  rho K_v = rho (Cs dz)^2 s_v
+# (the buoyancy term only in the vertical: with dh the unstable surface layer would give an
+# explicit K_h far beyond the stability limit),
+# dh the horizontal node spacing (mean element length / (OrdPoly + 1)), dz = element height / M,
+# S0 the background rate without shear or in very stable air. The tensor is
+#   K_T = K_h (I - k k^T) + (K_B + K_v) k k^T
+# with the boundary layer K_B for theta and the tracers and for the momentum only with
+# VerticalDiffusionMom. KV = rho (K_B + K_v) and KM (momentum) enter the column matrix of the
+# AMF factor, the horizontal part is explicit.
 
 const DiffIsotropic = 1
 const DiffRadial = 2
+const DiffSmagorinsky = 3
 
 function DiffusionTensorType(Tensor)
   Tensor == "isotropic" && return DiffIsotropic
@@ -219,15 +235,82 @@ end
   end
 end
 
+# radial unit vector k of the column (sphere) or e_z (Cartesian grids)
+@inline function RadialUnit(xS,ind,::Val{CART}) where {CART}
+  FT = eltype(xS)
+  CART && return FT(0), FT(0), FT(1)
+  slon, clon = sincos(xS[1,ind])
+  slat, clat = sincos(xS[2,ind])
+  return clat * clon, clat * slon, slat
+end
+
+# Smagorinsky-Lilly coefficients from the gradient J sigma of (v, theta) in JS[...,1:4]:
+# KH = rho K_h, KM = rho (K_B (MOM) + K_v), KV += rho K_v
+@kernel inbounds = true function SmagorinskyDGKernel!(KV,KM,KH,@Const(JS),@Const(invJ),@Const(U),
+  @Const(dz),@Const(xS),Cs2,S0,Dh2,Grav,invPr,::Val{M},::Val{MOM},::Val{CART}) where {M,MOM,CART}
+  K, Iz, ind = @index(Global, NTuple)
+  NumI = @uniform @ndrange()[3]
+
+  if ind <= NumI
+    FT = eltype(KV)
+    iJ = invJ[K,Iz,ind]
+    k1, k2, k3 = RadialUnit(xS,ind,Val(CART))
+    kv = SVector(k1, k2, k3)
+    # S = (G + G^T) / 2 with G[i,j] = d_j v_i, the horizontal part P S P
+    S = MMatrix{3,3,FT}(undef)
+    @unroll for i = 1 : 3
+      @unroll for j = 1 : 3
+        S[i,j] = FT(0.5) * (JS[K,Iz,ind,j,i] + JS[K,Iz,ind,i,j]) * iJ
+      end
+    end
+    Sk = S * kv
+    kSk = kv[1] * Sk[1] + kv[2] * Sk[2] + kv[3] * Sk[3]
+    S2 = FT(0)
+    S2h = FT(0)
+    @unroll for i = 1 : 3
+      @unroll for j = 1 : 3
+        Sh = S[i,j] - kv[i] * Sk[j] - Sk[i] * kv[j] + kv[i] * kv[j] * kSk
+        S2 += FT(2) * S[i,j] * S[i,j]
+        S2h += FT(2) * Sh * Sh
+      end
+    end
+    Rho = U[K,Iz,ind,1]
+    dTh = (k1 * JS[K,Iz,ind,1,4] + k2 * JS[K,Iz,ind,2,4] + k3 * JS[K,Iz,ind,3,4]) * iJ
+    N2 = Grav * Rho / U[K,Iz,ind,5] * dTh
+    s = max(sqrt(max(S2 - N2 * invPr, FT(0))), S0)
+    sh = max(sqrt(S2h), S0)
+    dzN = dz[Iz,ind] / M
+    KS = Rho * Cs2 * dzN * dzN * s
+    KH[K,Iz,ind] = Rho * Cs2 * Dh2 * sh
+    KM[K,Iz,ind] = (MOM ? KV[K,Iz,ind] : FT(0)) + KS
+    KV[K,Iz,ind] += KS
+  end
+end
+
 # sigma = JS / J and the flux q = rho K_T sigma in place of JS
-@kernel inbounds = true function FluxDGKernel!(JS,@Const(invJ),@Const(KV),@Const(xS),::Val{ND},
-  ::Val{TENSOR},::Val{CART}) where {ND,TENSOR,CART}
+@kernel inbounds = true function FluxDGKernel!(JS,@Const(invJ),@Const(KV),@Const(KM),@Const(KH),
+  @Const(xS),ivS,::Val{ND},::Val{TENSOR},::Val{CART}) where {ND,TENSOR,CART}
   K, Iz, ind = @index(Global, NTuple)
   NumI = @uniform @ndrange()[3]
 
   if ind <= NumI
     FT = eltype(JS)
     rK = KV[K,Iz,ind] * invJ[K,Iz,ind]
+    if TENSOR == DiffSmagorinsky
+      k1, k2, k3 = RadialUnit(xS,ind,Val(CART))
+      rKH = KH[K,Iz,ind] * invJ[K,Iz,ind]
+      rKM = KM[K,Iz,ind] * invJ[K,Iz,ind]
+      @unroll for id = 1 : ND
+        s1 = JS[K,Iz,ind,1,id]
+        s2 = JS[K,Iz,ind,2,id]
+        s3 = JS[K,Iz,ind,3,id]
+        ks = k1 * s1 + k2 * s2 + k3 * s3
+        kv = (ivS + id - 1 <= 4 ? rKM : rK) * ks
+        JS[K,Iz,ind,1,id] = rKH * (s1 - ks * k1) + kv * k1
+        JS[K,Iz,ind,2,id] = rKH * (s2 - ks * k2) + kv * k2
+        JS[K,Iz,ind,3,id] = rKH * (s3 - ks * k3) + kv * k3
+      end
+    else
     if TENSOR == DiffRadial
       if CART
         k1 = FT(0)
@@ -255,6 +338,7 @@ end
         JS[K,Iz,ind,2,id] = rK * s2
         JS[K,Iz,ind,3,id] = rK * s3
       end
+    end
     end
   end
 end
@@ -362,11 +446,11 @@ end
   end
 end
 
-function Diffusion3DDG!(F,U,CacheAux,DG::FiniteElements.DGQuad,Metric,Grid,Global)
+function Diffusion3DDG!(F,U,CacheAux,DG::FiniteElements.DGQuad,Metric,Grid,Phys,Global)
   Model = Global.Model
   backend = get_backend(F)
   Global.ParallelCom.ProcNumber == 1 || error("DiffusionTensor $(Model.DiffusionTensor) runs on one process only")
-  Tensor = DiffusionTensorType(Model.DiffusionTensor)
+  Tensor = Model.Smagorinsky ? DiffSmagorinsky : DiffusionTensorType(Model.DiffusionTensor)
   Cart = Grid.Form isa Grids.CartesianGrid
   ivS, ivE = DiffusionRange(Model)
   ND = ivE - ivS + 1
@@ -398,8 +482,16 @@ function Diffusion3DDG!(F,U,CacheAux,DG::FiniteElements.DGQuad,Metric,Grid,Globa
     KGradGather! = GradGatherKernel!(backend,(M,Nz,NSG))
     KGradGather!(JS,C.FCG,CacheAux.IndS,CacheAux.PtrS,Val(ND);ndrange=(M,Nz,NS))
   end
+  if Model.Smagorinsky
+    FT = eltype(F)
+    KSmag! = SmagorinskyDGKernel!(backend,(M,Nz,min(max(div(NT,M * Nz),1),NumI)))
+    KSmag!(KV,CacheAux.KM,CacheAux.KH,JS,Metric.invJ,U,Metric.dz,Metric.xS,FT(Model.SmagorinskyCs)^2,
+      FT(Model.SmagorinskyS0),FT(Model.SmagorinskyDh)^2,FT(Phys.Grav),FT(3),Val(M),
+      Val(Model.VerticalDiffusionMom),Val(Cart);ndrange=(M,Nz,NumI))
+  end
   KFlux! = FluxDGKernel!(backend,(M,Nz,min(max(div(NT,M * Nz),1),NumI)))
-  KFlux!(JS,Metric.invJ,KV,Metric.xS,Val(ND),Val(Tensor),Val(Cart);ndrange=(M,Nz,NumI))
+  KFlux!(JS,Metric.invJ,KV,CacheAux.KM,CacheAux.KH,Metric.xS,ivS,Val(ND),Val(Tensor),Val(Cart);
+    ndrange=(M,Nz,NumI))
   # divergence of q
   KDivVol! = DivVolDGKernel!(backend,(N,N,NzG,1))
   KDivVol!(F,JS,Metric.dXdxI,DG.DW,DG.V.DWZ,DG.Glob,ivS,Val(ND),Val(N),Val(M);ndrange=(N,N,M*Nz,NF))

@@ -88,17 +88,39 @@ volume after every step. With the saturation deficit
 $a = \rho q_{vs}(T) - \rho q_v$ and its derivative with respect to the
 condensed mass (\code{CGSEM.CondensationState}), at most five Newton steps
 \begin{gather}
-  d = \max\!\left(\frac{a_T - a}{\partial a/\partial d},\,-C\right),\\
+  d = \max\!\left(\frac{-a}{\partial a/\partial d},\,-C\right),\\
   \rho \mathrel{-}= d,\quad \rho q_v \mathrel{-}= d,\quad
   \rho\theta \mathrel{+}= \frac{\partial(\rho\theta)}{\partial d}\,d,\quad
   C \mathrel{+}= d
 \end{gather}
-drive $a$ to the target $a_T = (1-f)\,a$ with $f = \Delta t/\tau_R$
-(\code{--CondRelaxTime}, $f=1$ for $\tau_R\le\Delta t$). The heating is at
+drive $a$ to zero (full adjustment). The heating is at
 constant volume, $\dd T = (L - R_vT)/c_{vm}$ per condensed mass, the
 condensate falls out at once. The precipitation is summed with the vertical
 quadrature of the discretization, so that the water budget
 $\dd W/\dd t = E - P$ closes with the quadrature of the tracer mass.
+
+\subsection*{Relaxation towards saturation}
+With \code{--TypeMicrophysics=SimpleMicrophysicsPot}
+(\code{Models.SimpleMicrophysicsPot}) the phase change is a tendency in the
+right-hand side of every stage, without an extra step. With
+$a = \rho q_{vs}(T) - \rho q_v$ and $b = \rho q_c$ it is the
+Fischer--Burmeister function
+\begin{equation}
+  F_{ph} = \frac{R_c}{2}\left(a + b - \sqrt{a^2 + b^2}\right),\qquad
+  F_R = -\mathrm{Rain}\,F_{ph},
+\end{equation}
+$F_{ph} = 0$ exactly for $a \ge 0$, $b \ge 0$, $ab = 0$ (saturated or cloud
+free), rate $R_c$ (\code{--RelCloud}), fall-out fraction \code{--Rain}. With
+Rain $=1$ the condensate leaves at once, $b = 0$ and
+$F_{ph} = R_c\min(a,0)$: supersaturation relaxes towards saturation, nothing
+happens in subsaturated air. Tendencies $\rho q_v \mathrel{+}= F_{ph}$,
+$\rho q_c \mathrel{+}= -F_{ph} - F_R$, $\rho \mathrel{+}= -F_R$, $\rho\theta$
+from the moist pressure law (heating at constant volume). The source is
+explicit; with the latent heat feedback $a$ decays with
+$\lambda \approx R_c\,(1 + (L/c_p)\,\partial q_s/\partial T)$, several times
+$R_c$ in warm air ($R_c = 3.3\cdot10^{-3}$\,s$^{-1}$ gave $\lambda\Delta t = 2.1$
+in the CGSEM TJ16 runs, $10^{-3}$ was stable). The precipitation is
+$P = \mathrm{Rain}\,R_c\int\max(-a,0)\,\dd z$.
 
 %==============================================================================
 \section{Initial states and forcing}
