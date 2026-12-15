@@ -83,7 +83,7 @@ caches, metric, land classes.
 | A | `src/Outputs/Restart.jl`: pack/unpack (DG, CG), ADIOS2 write/read, metadata | 1 day | done 2026-12-14, tested |
 | B | TimeStepper start time, restart interval, wall-time check | 0.5 day | done 2026-12-14, tested |
 | C | drivers, command-line options, accumulators | 0.5 day | done 2026-12-14, tested |
-| D | tests 1–3, CPU (nPanel 2) and GPU | 0.5 day | |
+| D | tests 1–3, CPU (nPanel 2) and GPU | 0.5 day | done 2026-12-15, tested |
 | E | chain script, tests 4–5, documentation | 0.5 day | |
 | F | CUDA-enabled ADIOS2 (optional) | open | |
 
@@ -144,10 +144,39 @@ C1 (1 GPU) and C2 (2 GPUs) from the restart of A at 30 min.
   (other decomposition);
 - CG C1: U 1e-15, PrecipAcc 5e-14, zonal sums 1e-13 relative (atomic assembly); water-budget
   lines appended, equal to those of A; ADIOS2 output appended (6 steps after A, C1, C2);
-- CG C2: zonal sums 23 % and water budget 3 % too large. Not the restart: CGSEM counts the
-  columns on the boundaries between ranks on each rank (comment in the water budget), the
-  samples after the restart are taken on 2 ranks. Open, separate task (count every node on its
-  owner rank only);
-- CG has no time average UAver: DriverCG does not pass StartAverageDays to Global.Output;
+- CG C2: zonal sums 23 % and water budget 3 % too large. Not the restart: CGSEM counted the
+  columns on the boundaries between ranks on each rank, the samples after the restart are taken
+  on 2 ranks. Fixed 2026-12-15 (6abc5e6): the weights are masked with CG.MasterSlave; C2 now
+  1e-13 relative (job 29756818);
+- CG had no time average UAver: DriverCG did not pass StartAverageDays to Global.Output (fixed
+  in 6abc5e6);
 - the output counter of C is larger by one: the continued run writes its start state again
   (in a chain it overwrites the last output of the job before with the same state).
+
+## 12 Step D (2026-12-15, jobs 29757354, 29758232, 29759285)
+
+`bench/restartDtest.sh` on the TJ16 grids of the 125-day runs: A two hours with a restart every
+hour, C1 (same ranks) and C2 (other ranks) from the restart of A at one hour.
+
+| case | C1 | C2 | restart size | write / read |
+|---|---|---|---|---|
+| DG ExpElem 16 o4, nPanel 20, dt 50, 4 GPUs, C2 on 1 | bitwise | 1.2e-9 rel. | 512 MB | 0.8–2.7 s / 1.8–2.0 s |
+| DG with HyperDDG 1e14, 1 GPU | bitwise | – | 512 MB | 0.8–2.7 s / 1.9 s |
+| CG TJ16Sphere_32Elem, dt 100, 4 GPUs, C2 on 1 | 2e-15 rel. | 2e-15 rel. | 656 MB | 0.6–3.2 s / 2.1–2.5 s |
+| CPU DG nPanel 4, nz 4, 1 rank | bitwise | – | 5 MB | 0.6–1.7 s / 1.5 s |
+| CPU CG nPanel 6, nz 8, 1 rank | bitwise | – | 3 MB | 0.9–1.7 s / 1.5 s |
+
+- the first write of a run includes the compilation; at one restart per day the time is
+  negligible, the asynchronous copy (and step F) is not needed;
+- the C2 difference of DG grows from 1e-10 (30 min, Section 11) to 1e-9 (1 h): other order of
+  the sums on 1 GPU;
+- `--HyperDDG` stops with more than one process (`DGSEM/HyperViscosity.jl`); the stable long DG
+  runs therefore run on 1 GPU until the hyperviscosity has an MPI exchange;
+- CPU CG with the restart crashed in the garbage collector: ADIOS2.jl `data(attribute)` reads a
+  string attribute into a buffer of exactly its length, the C library writes the terminating 0
+  behind it; with a length that is a multiple of 8 (`zFaces`, 264 characters) this overwrites the
+  Julia heap. `RestartRead!` reads string attributes with `adios_attribute_value` (buffer + 64);
+- CPU CG on nPanel 4, nz 16 runs into NaN between 1 and 1.5 h, on the GPU the same (equal to 13
+  digits before): the coarse grid, not the backend or the restart;
+- the water budget gave half the Earth's surface and mass: `Metric.MMass` had a factor 0.5 too
+  much (the reference element is -1..1); fixed in 6abc5e6, area now 5.101e14 m^2.

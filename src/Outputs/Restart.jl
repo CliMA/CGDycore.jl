@@ -138,6 +138,22 @@ function adios_set_parameter!(io, key, value)
   err == 0 || error("ADIOS2: adios2_set_parameter $key failed ($err)")
 end
 
+# String attribute: ADIOS2.data allocates exactly the length of the string, the C library writes a
+# terminating 0 behind it, which corrupts the Julia heap when the length is a multiple of 8
+function adios_attribute_value(a)
+  type(a) === String && is_value(a) || return data(a)
+  len = Ref{Csize_t}(0)
+  err = ccall((:adios2_attribute_string_data, ADIOS2.libadios2_c), Cint, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Csize_t}),
+    a.ptr, C_NULL, len)
+  err == 0 || error("ADIOS2: length of the attribute $(ADIOS2.name(a)) ($err)")
+  buffer = zeros(UInt8, len[] + 64)
+  n = Ref{Csize_t}(0)
+  err = GC.@preserve buffer ccall((:adios2_attribute_data, ADIOS2.libadios2_c), Cint, (Ptr{UInt8}, Ptr{Csize_t}, Ptr{Cvoid}),
+    buffer, n, a.ptr)
+  err == 0 || error("ADIOS2: attribute $(ADIOS2.name(a)) ($err)")
+  return String(buffer[1:len[]])
+end
+
 """
     RestartWrite(filename, Glob, L; fields, columns, globals, scalars, meta)
 
@@ -229,7 +245,7 @@ function RestartRead!(filename,Glob,L::RestartLayout;fields=Pair{String,Any}[],
   set_engine(io, "BP5")
   engine = open(io, filename, mode_readRandomAccess)
   # metadata
-  att(key) = (a = inquire_attribute(io, key); a === nothing ? nothing : data(a))
+  att(key) = (a = inquire_attribute(io, key); a === nothing ? nothing : adios_attribute_value(a))
   version = att("RestartVersion")
   version == RestartVersion || error("Restart: version $version in $filename, expected $RestartVersion")
   diffs = String[]
