@@ -36,16 +36,19 @@ mutable struct ZonalMeanStruct
   FileName::String
 end
 
-function ZonalMeanStruct(Metric,nz,Hours,StartDays,FileName;nLat=90)
+# Mask: 1 for the columns this rank owns, 0 for copies of a neighbour's columns (CG.MasterSlave),
+# so that columns on rank boundaries are counted once
+function ZonalMeanStruct(Metric,nz,Hours,StartDays,FileName;nLat=90,Mask=nothing)
   xS = Array(Metric.xS)
   MMassH = Array(Metric.MMass)
   dzH = Array(Metric.dz)
   NumG = size(xS,2)
   W = zeros(nz,NumG)
   WS = zeros(NumG)
+  MaskH = Mask === nothing ? ones(Int,NumG) : Array(Mask)
   for ic = 1 : NumG
     for iz = 1 : nz
-      W[iz,ic] = MMassH[iz,ic]
+      W[iz,ic] = MMassH[iz,ic] * MaskH[ic]
     end
     WS[ic] = W[1,ic] / dzH[1,ic]
   end
@@ -226,7 +229,7 @@ mutable struct WaterBudgetStruct
   FileName::String
 end
 
-function WaterBudgetStruct(Metric,nz,Hours,FileName;append=false)
+function WaterBudgetStruct(Metric,nz,Hours,FileName;append=false,Mask=nothing)
   MH = Array(Metric.M)
   MMassH = Array(Metric.MMass)
   dzH = Array(Metric.dz)
@@ -234,10 +237,11 @@ function WaterBudgetStruct(Metric,nz,Hours,FileName;append=false)
   W = zeros(nz,NumG)
   WU = zeros(nz,NumG)
   WS = zeros(NumG)
+  MaskH = Mask === nothing ? ones(Int,NumG) : Array(Mask)
   for ic = 1 : NumG
     for iz = 1 : nz
-      W[iz,ic] = MMassH[iz,ic]
-      WU[iz,ic] = MH[iz,ic,1] + MH[iz,ic,2]
+      W[iz,ic] = MMassH[iz,ic] * MaskH[ic]
+      WU[iz,ic] = (MH[iz,ic,1] + MH[iz,ic,2]) * MaskH[ic]
     end
     WS[ic] = W[1,ic] / dzH[1,ic]
   end

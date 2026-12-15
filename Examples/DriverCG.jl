@@ -707,13 +707,14 @@ else
   Global.Output.OrdPrint = OrdPrint
 end 
 Global.Output.vtkFileName = vtkFileName
+Global.Output.StartAverageDays = parsed_args["StartAverageDays"]
 if parsed_args["ZonalMeanHours"] > 0
   Model.ZonalMean = Statistics.ZonalMeanStruct(Metric,nz,parsed_args["ZonalMeanHours"],
-    parsed_args["StartAverageDays"],vtkFileName * "_zonal")
+    parsed_args["StartAverageDays"],vtkFileName * "_zonal";Mask=CG.MasterSlave)
 end
 if parsed_args["WaterBudgetHours"] > 0
   Model.WaterBudget = Statistics.WaterBudgetStruct(Metric,nz,parsed_args["WaterBudgetHours"],
-    vtkFileName * "_budget.txt";append=!isempty(parsed_args["RestartRead"]))
+    vtkFileName * "_budget.txt";append=!isempty(parsed_args["RestartRead"]),Mask=CG.MasterSlave)
 end
 # restart (Documentation/RestartPlan.md)
 Global.Output.RestartTime = 3600 * parsed_args["RestartHours"]

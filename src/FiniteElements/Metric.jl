@@ -1849,7 +1849,7 @@ end
     ind = Glob[ID,IF]  
     @atomic :monotonic M[Iz,ind,1] += JJ[ID,1,Iz,IF]
     @atomic :monotonic M[Iz,ind,2] += JJ[ID,2,Iz,IF]
-    @atomic :monotonic MMass[Iz,ind] += eltype(M)(0.5) * (JJ[ID,1,Iz,IF] + JJ[ID,2,Iz,IF]) * w[I] * w[J]
+    @atomic :monotonic MMass[Iz,ind] += (JJ[ID,1,Iz,IF] + JJ[ID,2,Iz,IF]) * w[I] * w[J]
   end  
 end
 

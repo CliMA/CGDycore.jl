@@ -391,6 +391,7 @@ water budget clock, and keeps the file in Global.Output.RestartFile for the time
 the time stepper reads (`RestartReadAverage!`). Returns the scalars. Collective.
 """
 function RestartReadState!(path,U,FE,Grid,Global)
+  t0 = Base.time()
   Model = Global.Model
   rank = MPI.Comm_rank(MPI.COMM_WORLD)
   file = RestartResolve(path)
@@ -430,7 +431,7 @@ function RestartReadState!(path,U,FE,Grid,Global)
   if C !== nothing && "PrecipAcc" in sc["missing"]
     rank == 0 && @warn "Restart: no accumulated precipitation in $file, it starts at zero"
   end
-  rank == 0 && @info "Restart: $file read, time $(sc["time"]) s"
+  rank == 0 && @info "Restart: $file read, time $(sc["time"]) s, in $(round(Base.time() - t0,digits=2)) s"
   return sc
 end
 
