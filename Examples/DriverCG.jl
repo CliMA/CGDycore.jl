@@ -721,6 +721,7 @@ Global.Output.RestartTime = 3600 * parsed_args["RestartHours"]
 Global.Output.RestartDir = isempty(parsed_args["RestartDir"]) ? vtkFileName * "_restart" : parsed_args["RestartDir"]
 Global.Output.RestartKeep = parsed_args["RestartKeep"]
 Global.Output.RestartWallMargin = parsed_args["RestartWallMargin"]
+Global.TimeStepper.EndTime = 86400 * parsed_args["EndDays"]
 Global.Output.OutputType = OutputType
 Global.Output.OutputCompression = OutputCompression
 Global.vtkCache = Outputs.vtkStruct{FTB}(backend,Global.Output.OrdPrint,Global.Output.OrdPrintZ,Trans,CG,Metric,Global)

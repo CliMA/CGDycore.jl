@@ -10,6 +10,10 @@ mutable struct TimeStepperStruct{FT<:AbstractFloat}
   SimTime::Float64
   # start time [s], the end time of the last call after TimeStepper (restart, chunks)
   StartTime::Float64
+  # end time [s] of the whole run (--EndDays, 0: none), a chain of jobs continues until then
+  EndTime::Float64
+  # the last call stopped before the end of the Slurm job
+  WallStop::Bool
   CompensatedSum::Bool
   ROS::Integration.RosenbrockMethod{FT}
   LinIMEX::Integration.LinIMEXMethod{FT}
@@ -29,6 +33,8 @@ function TimeStepperStruct{FT}(backend) where FT<:AbstractFloat
   SimSeconds = 0
   SimTime = 0.0
   StartTime = 0.0
+  EndTime = 0.0
+  WallStop = false
   CompensatedSum = false
   ROS=Integration.RosenbrockMethod{FT}()
   LinIMEX=Integration.LinIMEXMethod{FT}()
@@ -47,6 +53,8 @@ function TimeStepperStruct{FT}(backend) where FT<:AbstractFloat
     SimSeconds,
     SimTime,
     StartTime,
+    EndTime,
+    WallStop,
     CompensatedSum,
     ROS,
     LinIMEX,
