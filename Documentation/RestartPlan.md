@@ -63,8 +63,8 @@ caches, metric, land classes.
 
 - Write a restart and stop when `SLURM_JOB_END_TIME` minus now is below
   `--RestartWallMargin` (default 10 min).
-- `bench/chain.sh`: N jobs with `--dependency=afterok`, each starts from the
-  newest restart in `RestartDir`.
+- `Jobs/chain.sh`: N jobs with `--dependency=afterok`, each starts from the
+  newest restart in `RestartDir`; `--EndDays` ends the whole run (Section 13).
 - Bench scripts keep their diagnostics, the chunks continue the time.
 
 ## 7 Tests
@@ -84,7 +84,7 @@ caches, metric, land classes.
 | B | TimeStepper start time, restart interval, wall-time check | 0.5 day | done 2026-12-14, tested |
 | C | drivers, command-line options, accumulators | 0.5 day | done 2026-12-14, tested |
 | D | tests 1–3, CPU (nPanel 2) and GPU | 0.5 day | done 2026-12-15, tested |
-| E | chain script, tests 4–5, documentation | 0.5 day | |
+| E | chain script, tests 4–5, documentation | 0.5 day | done 2026-12-15, tested |
 | F | CUDA-enabled ADIOS2 (optional) | open | |
 
 ## 9 Test of step A (2026-12-14, job 29737251)
@@ -180,3 +180,29 @@ hour, C1 (same ranks) and C2 (other ranks) from the restart of A at one hour.
   digits before): the coarse grid, not the backend or the restart;
 - the water budget gave half the Earth's surface and mass: `Metric.MMass` had a factor 0.5 too
   much (the reference element is -1..1); fixed in 6abc5e6, area now 5.101e14 m^2.
+
+## 13 Step E (2026-12-15, jobs 29769652–29769660)
+
+- `--EndDays` (`TimeStepper.EndTime`): end of the whole run; a job does not integrate beyond it,
+  whatever SimDays says, and at the end writes `RestartDir/finished`;
+- `TimeStepper.WallStop`: true when the job stopped at `--RestartWallMargin`; the TJ16 bench
+  scripts end their chunk loop with it and count the chunks in model time;
+- `Jobs/chain.sh N RESTARTDIR ENDDAYS jobscript [sbatch options --] [driver options]`: copies the
+  job script to `RESTARTDIR/chain_<script>` with a check in front (exit 0 if `finished` exists,
+  `--RestartRead=RESTARTDIR` if `latest` exists) and submits N jobs with `--dependency=afterok`.
+  A cut chain is continued by the same call.
+
+Test `bench/chainDG.sh`: DG TJ16, nPanel 6, nz 8, ExpElem o4, dt 50, 1 GPU, `--EndDays=1.5`.
+Reference one job (`--RestartHours=36`); chain of 6 jobs of 15 min, `--RestartHours=6`,
+`--RestartWallMargin=720`:
+
+| job | result |
+|---|---|
+| 1 | wall stop at 500 s, restart written |
+| 2 | read the restart at 500 s, ran to 129600 s, wrote `finished` |
+| 3–6 | `chain: run finished`, exit after 1 s |
+
+The final restart of the chain is bitwise equal to the reference in U, UAver, the zonal sums and
+clocks, step and time (only the vtk counter differs by 1, the restarted job writes its first
+output again). The restart interval counts from the start of each job (restarts at 500 + k 21600
+s), the end of the run always gets a restart.

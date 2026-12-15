@@ -45,7 +45,12 @@ function TimeStepper(IntMethod,dt,U,Fcn,Jac,FE,Exchange,Metric,Trans,Phys,Param,
   PrintStartTime = Output.PrintStartTime
   StartAverageDays = Output.StartAverageDays
   SimTime = 24*3600*SimDays+3600*SimHours+60*SimMinutes+SimSeconds+SimTime
-  nIter=ceil(SimTime/dtau)
+  # --EndDays: not beyond the end of the whole run
+  if TimeStepper.EndTime > 0
+    SimTime = max(min(SimTime,TimeStepper.EndTime - TimeStepper.StartTime),0.0)
+  end
+  nIter=ceil(SimTime/dtau - 1.0e-6)
+  TimeStepper.WallStop = false
   PrintInt=ceil((24*3600*PrintDays+3600*PrintHours+60*PrintMinutes+PrintSeconds+PrintTime)/dtau)
 
   StartAverageTime = StartAverageDays * 3600 * 24
@@ -68,7 +73,8 @@ function TimeStepper(IntMethod,dt,U,Fcn,Jac,FE,Exchange,Metric,Trans,Phys,Param,
     RestartInt = max(round(Int,Output.RestartTime/dtau),1)
     WallEnd = parse(Float64,get(ENV,"SLURM_JOB_END_TIME","Inf"))
   end
-  RestartTimeLast = -1.0
+  # no new restart if there is nothing to do (the run has reached EndTime)
+  RestartTimeLast = nIter == 0 ? time[1] : -1.0
   UAverR = Average ? UAver : nothing
   iAvW() = UAverR === nothing ? 0 : iAv
   # the step is counted from time 0
@@ -133,6 +139,7 @@ function TimeStepper(IntMethod,dt,U,Fcn,Jac,FE,Exchange,Metric,Trans,Phys,Param,
         end
         if Stop
           Proc == 1 && @info "stop at time $(time[1]) s, end of the Slurm job in less than $(Output.RestartWallMargin) s"
+          TimeStepper.WallStop = true
           break
         end
       end
@@ -140,6 +147,11 @@ function TimeStepper(IntMethod,dt,U,Fcn,Jac,FE,Exchange,Metric,Trans,Phys,Param,
   end  
   if Restart && RestartTimeLast != time[1]
     WriteRestart()
+  end
+  # end of the whole run: the next jobs of a chain (Jobs/chain.sh) stop at once
+  if Restart && TimeStepper.EndTime > 0 && time[1] >= TimeStepper.EndTime - 0.5 * dtau && Proc == 1
+    write(joinpath(Output.RestartDir,"finished"),"$(time[1])\n")
+    @info "end of the run at time $(time[1]) s"
   end
   TimeStepper.StartTime = time[1]
   @. @views U[:,:,FE.BoundaryDoF,3] = FT(0)  

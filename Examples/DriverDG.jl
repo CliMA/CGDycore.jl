@@ -547,6 +547,7 @@ Global.Output.RestartTime = 3600 * parsed_args["RestartHours"]
 Global.Output.RestartDir = isempty(parsed_args["RestartDir"]) ? vtkFileName * "_restart" : parsed_args["RestartDir"]
 Global.Output.RestartKeep = parsed_args["RestartKeep"]
 Global.Output.RestartWallMargin = parsed_args["RestartWallMargin"]
+Global.TimeStepper.EndTime = 86400 * parsed_args["EndDays"]
 if parsed_args["ZonalMeanHours"] > 0
   Model.ZonalMean = Statistics.ZonalMeanStructDG(DG,Metric,nz,parsed_args["ZonalMeanHours"],
     StartAverageDays,vtkFileName * "_zonal")

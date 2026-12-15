@@ -56,6 +56,11 @@ function parse_commandline()
     arg_type = Float64
     default = 600.0
 
+    "--EndDays"
+    help = "End of the whole run [d] (0: none): SimDays etc. are cut at it, at the end the file finished is written into RestartDir (Jobs/chain.sh)"
+    arg_type = Float64
+    default = 0.0
+
     "--RestartRead"
     help = "Start from this restart (a restart_*.bp file or a restart directory, then its newest restart); SimDays etc. count from its time"
     arg_type = String
