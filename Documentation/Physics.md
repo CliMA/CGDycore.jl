@@ -50,15 +50,34 @@ constant volume. With the deficit $a = \rho q_{vs}(T) - \rho q_v$ and its deriva
 to the condensed mass (`CGSEM.CondensationState`), at most five Newton steps
 
 $$
-d = \max\!\left(\frac{a_T - a}{\partial a/\partial d},\,-C\right),\qquad
+d = \max\!\left(\frac{-a}{\partial a/\partial d},\,-C\right),\qquad
 \rho \mathrel{-}= d,\quad \rho q_v \mathrel{-}= d,\quad
 \rho\theta \mathrel{+}= \frac{\partial(\rho\theta)}{\partial d}\,d,\quad C \mathrel{+}= d
 $$
 
-drive $a$ to $a_T = (1-f)\,a$, $f = \Delta t/\tau_R$ (`--CondRelaxTime`, $f=1$ for
-$\tau_R\le\Delta t$). Heating at constant volume, $\mathrm{d}T = (L - R_vT)/c_{vm}$ per
+drive $a$ to zero (full adjustment). Heating at constant volume, $\mathrm{d}T = (L - R_vT)/c_{vm}$ per
 condensed mass; the condensate falls out at once. The precipitation is summed with the vertical
 quadrature of the discretization, so that $\mathrm{d}W/\mathrm{d}t = E - P$ closes.
+
+**Relaxation towards saturation** (`--TypeMicrophysics=SimpleMicrophysicsPot`,
+`Models.SimpleMicrophysicsPot`), a tendency in the right-hand side of every stage, no extra
+step. With $a = \rho q_{vs}(T) - \rho q_v$ and $b = \rho q_c$ the phase change is the
+Fischer–Burmeister function
+
+$$
+F_{ph} = \frac{R_c}{2}\left(a + b - \sqrt{a^2 + b^2}\right),\qquad F_R = -\mathrm{Rain}\,F_{ph},
+$$
+
+$F_{ph} = 0$ exactly for $a \ge 0$, $b \ge 0$, $ab = 0$ (saturated or cloud free), rate $R_c$
+(`--RelCloud`), fall-out fraction `--Rain`. With Rain = 1 the condensate leaves at once,
+$b = 0$ and $F_{ph} = R_c\min(a,0)$: supersaturation relaxes towards saturation, nothing happens
+in subsaturated air. Tendencies $\rho q_v \mathrel{+}= F_{ph}$, $\rho q_c \mathrel{+}= -F_{ph} - F_R$,
+$\rho \mathrel{+}= -F_R$, $\rho\theta$ from the moist pressure law (heating at constant volume).
+Explicit; with the latent heat feedback $a$ decays with
+$\lambda \approx R_c\,(1 + (L/c_p)\,\partial q_s/\partial T)$, several times $R_c$ in warm air
+($R_c = 3.3\cdot10^{-3}$ s$^{-1}$ gave $\lambda\Delta t = 2.1$ in the CGSEM TJ16 runs, $10^{-3}$
+was stable).
+The precipitation is $P = \mathrm{Rain}\,R_c\int\max(-a,0)\,\mathrm{d}z$.
 
 ## 3 Initial states and forcing
 
@@ -66,7 +85,10 @@ quadrature of the discretization, so that $\mathrm{d}W/\mathrm{d}t = E - P$ clos
   Newtonian relaxation of $T$, Rayleigh friction below $\sigma_b = 0.7$ (`Friction=false`, in
   `DriverDG` with `--SurfaceFluxMom`), SST
   $T_s = \Delta T_s\exp(-\varphi^2/(2\Delta\varphi^2)) + T_{s,\min}$ (29 K, 271 K, 26°),
-  saturated surface humidity (`HeldSuarezMoistSurface`).
+  saturated surface humidity (`HeldSuarezMoistSurface`). The default $T_{0P} = 240$ K puts
+  cold air over the 271 K SST at the poles (polar spin-up of the lowest node with surface
+  fluxes); the aquaplanet tests use `CGPARAM="T0E=299,T0P=270"` (surface air at most 1 K
+  below the SST, still balanced), see [DGSEMPhysics.md](DGSEMPhysics.md), Sections 4 and 14.
 - `HeldSuarezMoistCart`: the same physics in a doubly periodic $f$-plane box
   ($L_x = L_y = 2\cdot10^7$ m, $f_0 = 1.03\cdot10^{-4}$ s⁻¹) with the latitude
   $\varphi(y) = \pi/2 - |\pi y/L_y - \pi/2|$ in the forcing and the SST

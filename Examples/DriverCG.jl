@@ -57,7 +57,6 @@ Microphysics = parsed_args["Microphysics"]
 Sedimentation = parsed_args["Sedimentation"]
 TypeMicrophysics = parsed_args["TypeMicrophysics"]
 RelCloud = parsed_args["RelCloud"]
-CondRelaxTime = parsed_args["CondRelaxTime"]
 Rain = parsed_args["Rain"]
 #Orography
 TopoS = parsed_args["TopoS"]
@@ -525,7 +524,7 @@ end
 if Microphysics && TypeMicrophysics == "Adjustment"
   # saturation adjustment after every step instead of a tendency, see CGSEM.Condensation
   Model.Microphysics = false
-  Model.Condensation = CGSEM.Condensation(backend,FTB,CG.NumG,Phys,dtau;TauR=CondRelaxTime)
+  Model.Condensation = CGSEM.Condensation(backend,FTB,CG.NumG,Phys,dtau)
 elseif Microphysics
   if TypeMicrophysics == "SimpleMicrophysicsPot"
     MicrophysicsSource  = Models.SimpleMicrophysicsPot()(Phys,Model.RhoPos,Model.RhoThPos,
@@ -708,14 +707,20 @@ else
   Global.Output.OrdPrint = OrdPrint
 end 
 Global.Output.vtkFileName = vtkFileName
+Global.Output.StartAverageDays = parsed_args["StartAverageDays"]
 if parsed_args["ZonalMeanHours"] > 0
   Model.ZonalMean = Statistics.ZonalMeanStruct(Metric,nz,parsed_args["ZonalMeanHours"],
-    parsed_args["StartAverageDays"],vtkFileName * "_zonal")
+    parsed_args["StartAverageDays"],vtkFileName * "_zonal";Mask=CG.MasterSlave)
 end
 if parsed_args["WaterBudgetHours"] > 0
   Model.WaterBudget = Statistics.WaterBudgetStruct(Metric,nz,parsed_args["WaterBudgetHours"],
-    vtkFileName * "_budget.txt")
+    vtkFileName * "_budget.txt";append=!isempty(parsed_args["RestartRead"]),Mask=CG.MasterSlave)
 end
+# restart (Documentation/RestartPlan.md)
+Global.Output.RestartTime = 3600 * parsed_args["RestartHours"]
+Global.Output.RestartDir = isempty(parsed_args["RestartDir"]) ? vtkFileName * "_restart" : parsed_args["RestartDir"]
+Global.Output.RestartKeep = parsed_args["RestartKeep"]
+Global.Output.RestartWallMargin = parsed_args["RestartWallMargin"]
 Global.Output.OutputType = OutputType
 Global.Output.OutputCompression = OutputCompression
 Global.vtkCache = Outputs.vtkStruct{FTB}(backend,Global.Output.OrdPrint,Global.Output.OrdPrintZ,Trans,CG,Metric,Global)
@@ -760,6 +765,9 @@ elseif IntMethod == "RungeKuttaEx" || IntMethod == "RungeKutta"
   Fcn = (CGSEM.Fcn!,)
   dt = dtau
 end  
+if !isempty(parsed_args["RestartRead"])
+  Outputs.RestartReadState!(parsed_args["RestartRead"],U,CG,Grid,Global)
+end
 Integration.TimeStepper(MethodInt,dt,U,Fcn,CGSEM.JacGPU!,CG,Exchange,Metric,
     Trans,Phys,Param,Grid,Global,Grid.Type,Model.Equation)
 

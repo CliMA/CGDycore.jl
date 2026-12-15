@@ -15,7 +15,7 @@ function MassCG(CG,J,Glob,Exchange)
         ind = Glob[iD,iF]  
         for iz = 1 : nz  
           M[iz,ind] += (J[iD,1,iz,iF] + J[iD,2,iz,iF])
-          MMass[iz,ind] += 0.5 * (J[iD,1,iz,iF] + J[iD,2,iz,iF]) * w[i] * w[j]
+          MMass[iz,ind] += (J[iD,1,iz,iF] + J[iD,2,iz,iF]) * w[i] * w[j]
         end  
         for iz = 1 : nz - 1  
           MW[iz,ind] += (J[iD,2,iz,iF] + J[iD,1,iz+1,iF])
@@ -70,7 +70,7 @@ end
     ind = Glob[ID,IF]  
     @atomic :monotonic M[Iz,ind,1] += JJ[ID,1,Iz,IF]
     @atomic :monotonic M[Iz,ind,2] += JJ[ID,2,Iz,IF]
-    @atomic :monotonic MMass[Iz,ind] += eltype(M)(0.5) * (JJ[ID,1,Iz,IF] + JJ[ID,2,Iz,IF]) * w[I] * w[J]
+    @atomic :monotonic MMass[Iz,ind] += (JJ[ID,1,Iz,IF] + JJ[ID,2,Iz,IF]) * w[I] * w[J]
   end  
 end
 

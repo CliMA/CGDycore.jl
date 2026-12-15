@@ -1,5 +1,5 @@
 import CGDycore:
-  Parameters as P, Thermodynamics, Examples, Sources, Parallels, Models, Grids, Surfaces,  Outputs, Integration, FiniteElements, DGSEM, CGSEM, DyCore
+  Parameters as P, Thermodynamics, Examples, Sources, Parallels, Models, Grids, Surfaces,  Outputs, Integration, FiniteElements, DGSEM, CGSEM, DyCore, Statistics
 using MPI
 using Base
 using CUDA
@@ -60,7 +60,6 @@ Equation = parsed_args["Equation"]
 Microphysics = parsed_args["Microphysics"]
 Sedimentation = parsed_args["Sedimentation"]
 TypeMicrophysics = parsed_args["TypeMicrophysics"]
-CondRelaxTime = parsed_args["CondRelaxTime"]
 RelCloud = parsed_args["RelCloud"]
 Rain = parsed_args["Rain"]
 #Orography
@@ -210,6 +209,10 @@ if Problem == "HeldSuarezMoistSphere" && !Param.Deep
   Param = PT(; merge(NamedTuple{fieldnames(PT)}(ntuple(i -> getfield(Param,i), fieldcount(PT))),
     (Deep = true,))...)
 end
+# override problem parameters, e.g. CGPARAM="T0E=299,T0P=270"
+if haskey(ENV,"CGPARAM")
+  Param = Examples.SetParameters(Param,ENV["CGPARAM"])
+end
 
 KernelAbstractions.synchronize(backend)
 
@@ -295,6 +298,23 @@ Model.SurfaceFlux = SurfaceFlux
   error("SurfaceFluxMom needs VerticalDiffusionMom in DGSEM")
 Model.SurfaceFluxMom = SurfaceFluxMom
 Model.SurfaceRobin = parsed_args["SurfaceRobin"]
+Model.DiffusionTensor = parsed_args["DiffusionTensor"]
+Model.Smagorinsky = parsed_args["Smagorinsky"]
+Model.SmagorinskyCs = parsed_args["SmagorinskyCs"]
+Model.SmagorinskyS0 = parsed_args["SmagorinskyS0"]
+if Model.Smagorinsky
+  (ModelType == "Conservative" && VerticalDiffusion) ||
+    error("Smagorinsky needs ModelType Conservative and VerticalDiffusion")
+end
+Model.HyperDDG = parsed_args["HyperDDG"]
+Model.ImplicitVerticalAdvection = parsed_args["ImplicitVerticalAdvection"]
+(Model.HyperDDG == 0 || ModelType == "Conservative") || error("HyperDDG needs ModelType Conservative")
+Model.Radiation = parsed_args["Radiation"]
+if Model.Radiation == "Gray"
+  (Problem == "HeldSuarezMoistSphere" && State == "Moist" && SurfaceFlux) ||
+    error("Radiation Gray needs HeldSuarezMoistSphere, State Moist and SurfaceFlux (sea surface temperature)")
+  Model.RadiationParam = (TauE=Param.TauE, TauP=Param.TauP, FL=Param.FL)
+end
 Model.TracerOnly = parsed_args["TracerOnly"]
 Model.Thermo = Thermo
 Model.Curl = Curl
@@ -418,10 +438,14 @@ if State == "Dry"
   Model.dPresdRhoTh = dPresdRhoTh
   Model.dPresdRho = dPresdRho
 elseif State == "Moist"
-  # moist pressure law of CGSEM, the temperature is kept in Aux at TAuxPos = 4
-  (RhoVPos > 0 && ModelType == "Conservative" && NumAux >= 4) ||
-    error("State Moist needs RhoVPos > 0, ModelType Conservative and NumAux >= 4")
+  # moist pressure law of CGSEM, the temperature is kept in Aux at TAuxPos = 4; vector invariant
+  # form: theta_rho for the pressure gradient at DGSEM.ThRhoAuxPos = 5, the momentum physics
+  # (surface stress, momentum diffusion, TKE) is not available there
+  (RhoVPos > 0 && ModelType in ("Conservative","VectorInvariant") && NumAux >= 4) ||
+    error("State Moist needs RhoVPos > 0, ModelType Conservative or VectorInvariant and NumAux >= 4")
   Model.TAuxPos = 4
+  ModelType == "VectorInvariant" && (SurfaceFluxMom || VerticalDiffusionMom || Turbulence) &&
+    error("State Moist with ModelType VectorInvariant: SurfaceFluxMom, VerticalDiffusionMom and Turbulence are not available")
   Pressure, dPresdRhoTh, dPresdRho = Models.MoistDG()(Phys)
   Model.Pressure = Pressure
   Model.dPresdRhoTh = dPresdRhoTh
@@ -448,8 +472,9 @@ if Forcing
   elseif Problem == "HeldSuarezMoistSphere" && State == "Moist"
     # moist Held-Suarez of Thatcher and Jablonowski (2016) with the temperature of the moist
     # pressure law, Rayleigh friction on the tangential Cartesian velocity
+    # without the temperature relaxation for the gray radiation
     _, Model.Force = Examples.HeldSuarezMoistExample()(Param,Phys;Friction=!SurfaceFluxMom,
-      TAuxPos=Model.TAuxPos,Cartesian=true)
+      TAuxPos=Model.TAuxPos,Cartesian=true,Relax=Model.Radiation == "none")
   else
     Model.Force = Sources.HeldSuarezDryForcing()(Param,Model.RhoPos,Model.uPos,Model.vPos,
       Model.wPos,Model.RhoThPos,Model.pAuxPos,Examples.VelocityC())
@@ -517,6 +542,15 @@ Global.Output.dTol = pi/30
 Global.Output.vtkFileName = vtkFileName
 Global.Output.hdf5FileName = hdf5FileName
 Global.Output.StartAverageDays = StartAverageDays
+# restart (Documentation/RestartPlan.md)
+Global.Output.RestartTime = 3600 * parsed_args["RestartHours"]
+Global.Output.RestartDir = isempty(parsed_args["RestartDir"]) ? vtkFileName * "_restart" : parsed_args["RestartDir"]
+Global.Output.RestartKeep = parsed_args["RestartKeep"]
+Global.Output.RestartWallMargin = parsed_args["RestartWallMargin"]
+if parsed_args["ZonalMeanHours"] > 0
+  Model.ZonalMean = Statistics.ZonalMeanStructDG(DG,Metric,nz,parsed_args["ZonalMeanHours"],
+    StartAverageDays,vtkFileName * "_zonal")
+end
 Global.vtkCache = Outputs.vtkStruct{FTB}(backend,Global.Output.OrdPrint,Global.Output.OrdPrintZ,Trans,DG,Metric,Global)
 
 # TimeStepper
@@ -536,6 +570,8 @@ Parallels.InitExchangeData3D(backend,FTB,(OrdPolyZ+1),nz,NumV+NumTr,Exchange)
 
 # Simulation time
 GridLengthMin,GridLengthMax = Grids.GridLength(Grid)
+# horizontal node spacing of the Smagorinsky length
+Model.SmagorinskyDh = 0.5 * (GridLengthMin + GridLengthMax) / (OrdPoly + 1)
 if dtau == 0.0
   dtau = GridLengthMin / Param.cS / sqrt(2)  / (OrdPoly + 1)^1.5
 end  
@@ -620,9 +656,16 @@ if Microphysics && TypeMicrophysics == "Adjustment"
   # saturation adjustment after every step, see DGSEM.CondensationAdjust!
   State == "Moist" || error("TypeMicrophysics Adjustment needs State Moist")
   Model.Microphysics = false
-  Model.Condensation = CGSEM.Condensation(backend,FTB,DG.NumI,Phys,dtau;TauR=CondRelaxTime)
+  Model.Condensation = CGSEM.Condensation(backend,FTB,DG.NumI,Phys,dtau)
+elseif Microphysics && TypeMicrophysics == "SimpleMicrophysicsPot"
+  # relaxation towards saturation as a tendency in every stage (--RelCloud, --Rain), see
+  # DGSEM.MicrophysicsDG!
+  State == "Moist" || error("TypeMicrophysics SimpleMicrophysicsPot needs State Moist")
+  RhoCPos > 0 || error("TypeMicrophysics SimpleMicrophysicsPot needs RhoCPos > 0")
+  Model.MicrophysicsSource = Models.SimpleMicrophysicsPot()(Phys,Model.RhoPos,Model.RhoThPos,
+    Model.RhoVPos,Model.RhoCPos,FTB(RelCloud),FTB(Rain);TPos=Model.TAuxPos)
 elseif Microphysics
-  error("TypeMicrophysics = $TypeMicrophysics is not available for DGSEM, use Adjustment")
+  error("TypeMicrophysics = $TypeMicrophysics is not available for DGSEM, use Adjustment or SimpleMicrophysicsPot")
 end
 
 if IntMethod == "Rosenbrock" || IntMethod == "RosenbrockSSP" || IntMethod == "RosenbrockAMD"
@@ -640,6 +683,9 @@ else
   error("IntMethod = $IntMethod is not available for DGSEM")
 end
 
+if !isempty(parsed_args["RestartRead"])
+  Outputs.RestartReadState!(parsed_args["RestartRead"],U,DG,Grid,Global)
+end
 Integration.TimeStepper(MethodInt,dt,U,Fcn,Jac,DG,Exchange,Metric,
   Trans,Phys,Param,Grid,Global,Grid.Type,VelForm)
 

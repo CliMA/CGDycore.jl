@@ -27,6 +27,8 @@ function InitSphereDG(backend,FT,OrdPoly,OrdPolyZ,DGMethod,OrdPrint,OrdPrintZ,H,
       Grids.AddExpStretchVerticalGrid!(Global.Grid,nz,H,Float64(Model.dzBottom),Float64(Model.dzTop))
     elseif Model.StretchType == "Geom"
       Grids.AddGeomStretchVerticalGrid!(Global.Grid,nz,H,Float64(Model.dzBottom),Float64(Model.dzTop))
+    elseif Model.StretchType == "ExpElem"
+      Grids.AddExpElemStretchVerticalGrid!(Global.Grid,nz,H,Float64(Model.dzBottom),Float64(Model.dzTop),OrdPolyZ)
     else
       Grids.AddVerticalGrid!(Global.Grid,nz,H)
     end
@@ -206,6 +208,8 @@ function InitCartDG(backend,FT,OrdPoly,OrdPolyZ,DGMethod,OrdPrint,OrdPrintZ,H,To
       Grids.AddExpStretchVerticalGrid!(Global.Grid,nz,H,Float64(Model.dzBottom),Float64(Model.dzTop))
     elseif Model.StretchType == "Geom"
       Grids.AddGeomStretchVerticalGrid!(Global.Grid,nz,H,Float64(Model.dzBottom),Float64(Model.dzTop))
+    elseif Model.StretchType == "ExpElem"
+      Grids.AddExpElemStretchVerticalGrid!(Global.Grid,nz,H,Float64(Model.dzBottom),Float64(Model.dzTop),OrdPolyZ)
     else
       Grids.AddVerticalGrid!(Global.Grid,nz,H)
     end

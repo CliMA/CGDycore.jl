@@ -295,6 +295,10 @@ Base.@kwdef struct ParamHeldSuarezMoistSphere{FT}
   CMom::FT = 1.e-3
   T_Init::FT = 300.0
   cS::FT = 360
+  # gray radiation of Frierson et al. (2006): optical depth at the equator and the pole, linear part
+  TauE::FT = 6.0
+  TauP::FT = 1.5
+  FL::FT = 0.1
 end
 
 # moist Held-Suarez (Thatcher and Jablonowski 2016) in a doubly periodic Cartesian box on an

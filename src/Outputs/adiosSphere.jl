@@ -57,7 +57,7 @@ function adios_compress!(adios, variables, compressor)
   end
 end
 
-function ADIOSWriter(filename, pts, cells, names, nparts, compressor)
+function ADIOSWriter(filename, pts, cells, names, nparts, compressor; append=false)
   nodes = length(cells[1].connectivity)
   connectivity = Matrix{Int64}(undef, nodes + 1, length(cells))
   for (k, cell) in enumerate(cells)
@@ -81,7 +81,8 @@ function ADIOSWriter(filename, pts, cells, names, nparts, compressor)
   if compressor != "none"
     adios_compress!(adios, (variables[name] for name in ["geometry"; "connectivity"; names]), compressor)
   end
-  engine = open(io, filename, mode_write)
+  # after a restart the steps are appended to the file of the run before
+  engine = open(io, filename, append ? mode_append : mode_write)
   return ADIOSWriter(adios, io, engine, variables, Matrix{Float32}(pts), connectivity,
     UInt32(cells[1].ctype.vtk_id), true)
 end
@@ -96,7 +97,7 @@ function adios_vtkSphere(U,Trans,FE,Metric,Phys,Global,VelForm,GridForm,part,npa
   if first_step
     Global.Output.Writer = ADIOSWriter(Global.Output.vtkFileName * ".bp",
       Global.vtkCache.pts, Global.vtkCache.cells, first.(fields), nparts,
-      Global.Output.OutputCompression)
+      Global.Output.OutputCompression; append=Global.Output.vtk > 0)
   end
   w = Global.Output.Writer
   begin_step(w.engine)

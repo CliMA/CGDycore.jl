@@ -8,7 +8,9 @@ end
 
 # Pressure in Aux[..,1] and, for the vector-invariant form, the Exner pressure
 # in Aux[..,ExnerAuxPos] of the nodes NodeS:NodeE in one pass over rho theta,
-# replaces the two broadcasts over views (same formulas as Pressure and Exner!)
+# replaces the two broadcasts over views (same formulas as Pressure and Exner!);
+# Moist vector invariant: Pi = (p/p0)^kappa_d of the moist pressure and theta_rho =
+# p / (Rd rho Pi) in Aux[..,ThRhoAuxPos]
 function PressureExner!(Aux,U,NodeS,NodeE,Model,Phys,Form,NumberThreadGPU)
   NodeE < NodeS && return
   backend = get_backend(Aux)
@@ -23,12 +25,13 @@ function PressureExner!(Aux,U,NodeS,NodeE,Model,Phys,Form,NumberThreadGPU)
   ndrange = (MNz * (NodeE - NodeS + 1))
   KPressureExnerKernel! = PressureExnerKernel!(backend,group)
   KPressureExnerKernel!(AuxV,UV,Model.Pressure,MNz*(NodeS-1),ExnerPos,Rdp0,ex,
-    Model.RhoVPos,Model.RhoCPos,Model.TAuxPos,Val(Model.State == "Moist"),ndrange=ndrange)
+    FT(Phys.kappa),FT(1)/FT(Phys.p0),Model.RhoVPos,Model.RhoCPos,Model.TAuxPos,
+    Val(Model.State == "Moist"),ndrange=ndrange)
 end
 
 # Moist: pressure and temperature (at TAuxPos) of the moist pressure law (Models.MoistDG)
 @kernel inbounds = true function PressureExnerKernel!(Aux,@Const(U),Pressure,Off,ExnerPos,Rdp0,ex,
-  RhoVPos,RhoCPos,TAuxPos,::Val{MOIST}) where {MOIST}
+  Kappa,invp0,RhoVPos,RhoCPos,TAuxPos,::Val{MOIST}) where {MOIST}
   I, = @index(Global, NTuple)
 
   N = @uniform @ndrange()[1]
@@ -42,10 +45,15 @@ end
       if TAuxPos > 0
         Aux[Off+I,TAuxPos] = T
       end
+      if ExnerPos > 0
+        Pi = (p * invp0)^Kappa
+        Aux[Off+I,ExnerPos] = Pi
+        Aux[Off+I,ThRhoAuxPos] = p * invp0 / (Rdp0 * U[Off+I,1] * Pi)
+      end
     else
       Aux[Off+I,1] = Pressure(RhoTh)
     end
-    if ExnerPos > 0
+    if !MOIST && ExnerPos > 0
       Aux[Off+I,ExnerPos] = (Rdp0 * RhoTh)^ex
     end
   end
@@ -94,6 +102,10 @@ function FcnSplit!(F,U,DG,Metric,Phys,CacheAux,Exchange,Global)
   # boundary layer in flux form (surface fluxes at the bottom face, vertical diffusion, TKE), like
   # the interface fluxes before the division by the mass matrix
   SurfaceFluxDG!(F,UI,Aux,CacheAux.KV,CacheAux.DTke,DG,Metric,Phys,Global)
+  if CacheAux.Diff3D !== nothing
+    Diffusion3DDG!(F,U,CacheAux,DG,Metric,Grid,Phys,Global)
+  end
+  HyperViscDG!(F,U,CacheAux,DG,Metric,Grid,Global)
 
   ScaleMassMatrix!(F,DG,Metric,Grid,NumberThreadGPU,NV)
   if Model.Coriolis
@@ -106,6 +118,10 @@ function FcnSplit!(F,U,DG,Metric,Phys,CacheAux,Exchange,Global)
 
   if Model.Forcing
     Sources.Forcing!(Force,F,U,Aux,DG,Metric,NumberThreadGPU)  
+  end
+  RadiationDG!(F,U,Aux,CacheAux.Rad,DG,Metric,Phys,Global)
+  if Model.Microphysics
+    MicrophysicsDG!(Model.MicrophysicsSource,F,U,Aux,DG,NumberThreadGPU)
   end
 
   if Model.Dimension == 2

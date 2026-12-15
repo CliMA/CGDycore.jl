@@ -46,5 +46,8 @@ include("GeoPot.jl")
 include("Cache.jl")
 include("Condensation.jl")
 include("BoundaryLayer.jl")
+include("Diffusion3D.jl")
+include("HyperViscosity.jl")
+include("Radiation.jl")
 
 end

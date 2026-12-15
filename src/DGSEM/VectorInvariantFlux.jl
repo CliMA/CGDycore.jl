@@ -23,11 +23,18 @@
 @inline ThetaNum(::LogMean, ThL, ThR) = ThL * ThR * inv_ln_mean(ThL, ThR)
 @inline ThetaNum(::ArithMean, ThL, ThR) = typeof(ThL)(0.5) * (ThL + ThR)
 
+# theta of the pressure gradient cp theta [[Pi]]: the advected theta, or with
+# ThRhoPos > 0 (State Moist) the density potential temperature in Aux
+@inline ThetaPG(::Val{0}, ThMean, ThNum, AuxL, AuxR) = ThNum
+@inline ThetaPG(::Val{ThRhoPos}, ThMean, ThNum, AuxL, AuxR) where {ThRhoPos} =
+  ThetaNum(ThMean, AuxL[ThRhoPos], AuxR[ThRhoPos])
+
 # Well-balanced, entropy and total energy conservative volume flux (Eq. 58),
 # primitive states (rho, u, v, w, theta)
 Base.@kwdef struct VectorInvariantFlux <: AverageFlux end
 
-function (::VectorInvariantFlux)(::Val{ExPos}, ::Val{GPPos}, Cpd, ThMean = LogMean()) where {ExPos, GPPos}
+function (::VectorInvariantFlux)(::Val{ExPos}, ::Val{GPPos}, ::Val{ThRhoPos}, Cpd,
+  ThMean = LogMean()) where {ExPos, GPPos, ThRhoPos}
   @inline function FluxNonLinAver(VL, VR, AuxL, AuxR, mL, mR)
     FT = eltype(VL)
     n1 = FT(0.5) * (mL[1] + mR[1])
@@ -55,7 +62,8 @@ function (::VectorInvariantFlux)(::Val{ExPos}, ::Val{GPPos}, Cpd, ThMean = LogMe
     dw = VR[4] - VL[4]
     q = n1 * v1 + n2 * v2 + n3 * v3
     vdv = v1 * du + v2 * dv + v3 * dw
-    PG = Cpd * ThNum * (AuxR[ExPos] - AuxL[ExPos]) + (AuxR[GPPos] - AuxL[GPPos])
+    ThPG = ThetaPG(Val(ThRhoPos), ThMean, ThNum, AuxL, AuxR)
+    PG = Cpd * ThPG * (AuxR[ExPos] - AuxL[ExPos]) + (AuxR[GPPos] - AuxL[GPPos])
     s = vdv - PG
     return SVector(fRho,
       n1 * KAv + FT(0.5) * (q * du - n1 * s),
@@ -90,7 +98,8 @@ function (::VectorInvariantFlux)(::Val{ExPos}, ::Val{GPPos}, Cpd, ThMean = LogMe
     dw = VR[4] - VL[4]
     q = n1 * v1 + n2 * v2 + n3 * v3
     vdv = v1 * du + v2 * dv + v3 * dw
-    PG = Cpd * ThNum * (AuxR[ExPos] - AuxL[ExPos]) + (AuxR[GPPos] - AuxL[GPPos])
+    ThPG = ThetaPG(Val(ThRhoPos), ThMean, ThNum, AuxL, AuxR)
+    PG = Cpd * ThPG * (AuxR[ExPos] - AuxL[ExPos]) + (AuxR[GPPos] - AuxL[GPPos])
     s = vdv - PG
     return SVector(fRho, n1 * KAv, n2 * KAv, n3 * KAv, fRhoTh),
       SVector(FT(0),
@@ -108,8 +117,8 @@ end
 # cFix > 0: fixed sound speed cFix instead of {{c}} = {{sqrt(gamma p / rho)}}.
 Base.@kwdef struct RiemannVectorInvariant <: RiemannSolver end
 
-function (::RiemannVectorInvariant)(::Val{pPos}, ::Val{ExPos}, ::Val{GPPos}, Cpd, Gamma,
-  ThMean = LogMean(), cFix = zero(Cpd)) where {pPos, ExPos, GPPos}
+function (::RiemannVectorInvariant)(::Val{pPos}, ::Val{ExPos}, ::Val{GPPos}, ::Val{ThRhoPos}, Cpd, Gamma,
+  ThMean = LogMean(), cFix = zero(Cpd)) where {pPos, ExPos, GPPos, ThRhoPos}
   @inline function RiemannVI!(FL, FR, VLL, VRR, AuxL, AuxR, n1, n2, n3)
     FT = eltype(FL)
     RhoL = VLL[1]
@@ -125,7 +134,8 @@ function (::RiemannVectorInvariant)(::Val{pPos}, ::Val{ExPos}, ::Val{GPPos}, Cpd
       cAv = FT(0.5) * (sqrt(Gamma * AuxL[pPos] / RhoL) + sqrt(Gamma * AuxR[pPos] / RhoR))
     end
     ThNum = ThetaNum(ThMean, ThL, ThR)
-    PG = Cpd * ThNum * (AuxR[ExPos] - AuxL[ExPos]) + (AuxR[GPPos] - AuxL[GPPos])
+    ThPG = ThetaPG(Val(ThRhoPos), ThMean, ThNum, AuxL, AuxR)
+    PG = Cpd * ThPG * (AuxR[ExPos] - AuxL[ExPos]) + (AuxR[GPPos] - AuxL[GPPos])
 
     Vn = FT(0.5) * ((uL + uR) * n1 + (vL + vR) * n2 + (wL + wR) * n3)
     VNum = Vn - PG / (FT(2) * cAv)

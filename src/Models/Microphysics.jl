@@ -4,11 +4,13 @@ Base.@kwdef struct SimpleMicrophysicsPot <: Microphysics end
 Base.@kwdef struct SimpleMicrophysicsIE <: Microphysics end
 
 
-function (::SimpleMicrophysicsPot)(Phys,RhoPos,ThPos,RhoVPos,RhoCPos,RelCloud,Rain)
+# relaxation towards saturation with the Fischer-Burmeister function: FPh = 0 if a >= 0, b >= 0,
+# a b = 0 (saturated or cloud free); TPos: position of the temperature in Thermo (DGSEM TAuxPos)
+function (::SimpleMicrophysicsPot)(Phys,RhoPos,ThPos,RhoVPos,RhoCPos,RelCloud,Rain;TPos=2)
   @inline function Microphysics(F,U,Thermo)
     FT = eltype(U)
     p = Thermo[1]
-    T = Thermo[2]
+    T = Thermo[TPos]
     Rho = U[RhoPos]
     RhoTh = U[ThPos]
     RhoV = U[RhoVPos]

@@ -24,6 +24,7 @@ include("vtkCG.jl")
 include("vtkCGGrid.jl")	
 include("vtkSphere.jl")
 include("adiosSphere.jl")
+include("Restart.jl")
 include("vtkOutputKernel.jl")
 include("HDF5vtk.jl")
 

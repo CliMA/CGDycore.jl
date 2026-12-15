@@ -8,6 +8,8 @@ mutable struct TimeStepperStruct{FT<:AbstractFloat}
   SimMinutes::Int
   SimSeconds::Int
   SimTime::Float64
+  # start time [s], the end time of the last call after TimeStepper (restart, chunks)
+  StartTime::Float64
   CompensatedSum::Bool
   ROS::Integration.RosenbrockMethod{FT}
   LinIMEX::Integration.LinIMEXMethod{FT}
@@ -26,6 +28,7 @@ function TimeStepperStruct{FT}(backend) where FT<:AbstractFloat
   SimMinutes = 0
   SimSeconds = 0
   SimTime = 0.0
+  StartTime = 0.0
   CompensatedSum = false
   ROS=Integration.RosenbrockMethod{FT}()
   LinIMEX=Integration.LinIMEXMethod{FT}()
@@ -43,6 +46,7 @@ function TimeStepperStruct{FT}(backend) where FT<:AbstractFloat
     SimMinutes,
     SimSeconds,
     SimTime,
+    StartTime,
     CompensatedSum,
     ROS,
     LinIMEX,
@@ -78,6 +82,14 @@ mutable struct OutputStruct
   OutputType::String
   OutputCompression::String
   Writer::Any
+  # restart (Outputs.RestartWriteState): interval [s] (0: none), directory, number of restarts
+  # kept, restart and stop when less than RestartWallMargin [s] are left in the Slurm job
+  RestartTime::Float64
+  RestartDir::String
+  RestartKeep::Int
+  RestartWallMargin::Float64
+  # restart the run was started from, its time average is read by the first TimeStepper call
+  RestartFile::String
 end
 function OutputStruct()
   vtk=0
@@ -104,6 +116,11 @@ function OutputStruct()
   OutputType="VTK"
   OutputCompression="lz4"
   Writer=nothing
+  RestartTime = 0.0
+  RestartDir = ""
+  RestartKeep = 2
+  RestartWallMargin = 600.0
+  RestartFile = ""
   return OutputStruct(
   vtk,
   vtkFileName,
@@ -129,6 +146,11 @@ function OutputStruct()
   OutputType,
   OutputCompression,
   Writer,
+  RestartTime,
+  RestartDir,
+  RestartKeep,
+  RestartWallMargin,
+  RestartFile,
   )
 end  
 
@@ -311,6 +333,15 @@ Base.@kwdef mutable struct ModelStruct{FT}
   SurfaceFlux::Bool
   SurfaceFluxMom::Bool
   SurfaceRobin::Bool
+  DiffusionTensor::String
+  Smagorinsky::Bool
+  SmagorinskyCs::FT
+  SmagorinskyS0::FT
+  SmagorinskyDh::FT
+  HyperDDG::FT
+  ImplicitVerticalAdvection::Bool
+  Radiation::String
+  RadiationParam::Any
   TracerOnly::Bool
   Deep::Bool
   Curl::Bool
@@ -432,6 +463,18 @@ function ModelStruct{FT}() where FT <:AbstractFloat
   SurfaceFlux = false
   SurfaceFluxMom = false
   SurfaceRobin = false
+  DiffusionTensor = "none"
+  # DGSEM Smagorinsky-Lilly (--Smagorinsky), Dh the horizontal node spacing
+  Smagorinsky = false
+  SmagorinskyCs = FT(0.2)
+  SmagorinskyS0 = FT(0)
+  SmagorinskyDh = FT(0)
+  # DGSEM horizontal hyperviscosity [m^4/s] (--HyperDDG)
+  HyperDDG = FT(0)
+  # DGSEM vertical advection in the AMF column factor (--ImplicitVerticalAdvection)
+  ImplicitVerticalAdvection = false
+  Radiation = "none"
+  RadiationParam = nothing
   TracerOnly = false
   Deep = false
   Curl = true
@@ -551,6 +594,15 @@ function ModelStruct{FT}() where FT <:AbstractFloat
    SurfaceFlux,
    SurfaceFluxMom,
    SurfaceRobin,
+   DiffusionTensor,
+   Smagorinsky,
+   SmagorinskyCs,
+   SmagorinskyS0,
+   SmagorinskyDh,
+   HyperDDG,
+   ImplicitVerticalAdvection,
+   Radiation,
+   RadiationParam,
    TracerOnly,
    Deep,
    Curl,

@@ -5,6 +5,9 @@ mutable struct CacheAuxStructDG{FT<:AbstractFloat,
                               IT3<:AbstractArray}
   Aux::AT4
   KV::AT3
+  # Smagorinsky (--Smagorinsky): vertical rho K of the momentum and horizontal rho K, KV otherwise
+  KM::AT3
+  KH::AT3
   # TKE: derivative of the sinks for the implicit diffusion solve
   DTke::AT3
   # horizontal interface fluxes without atomics: edge nodes whose element node
@@ -15,6 +18,12 @@ mutable struct CacheAuxStructDG{FT<:AbstractFloat,
   SlotE::IT3
   IndS::IT1
   PtrS::IT1
+  # gradient and slots of the 3-D diffusion (--DiffusionTensor), nothing otherwise
+  Diff3D::Any
+  # horizontal hyperviscosity (--HyperDDG), nothing otherwise
+  Hyper::Any
+  # gray radiation (--Radiation="Gray"), nothing otherwise
+  Rad::Any
 end
   
 function CacheAuxStruct(backend,FT,FE::FiniteElements.DGElement,M,nz,Model,Grid)
@@ -30,6 +39,17 @@ function CacheAuxStruct(backend,FT,FE::FiniteElements.DGElement,M,nz,Model,Grid)
   copyto!(IndS,IndSCPU)
   PtrS = KernelAbstractions.zeros(backend,Int,length(PtrSCPU))
   copyto!(PtrS,PtrSCPU)
+  Diff3D = nothing
+  KM = Model.Smagorinsky || Model.ImplicitVerticalAdvection ? KernelAbstractions.zeros(backend,FT,M,nz,NumI) : KV
+  KH = Model.Smagorinsky ? KernelAbstractions.zeros(backend,FT,M,nz,NumI) : KV
+  if (Model.DiffusionTensor != "none" || Model.Smagorinsky) &&
+    (Model.VerticalDiffusion || Model.VerticalDiffusionMom)
+    ivS, ivE = DiffusionRange(Model)
+    Diff3D = Diffusion3DCache(backend,FT,M,nz,NumG,size(FC,3),ivE - ivS + 1)
+  end
+  Hyper = Model.HyperDDG > 0 ?
+    HyperViscCache(backend,FT,M,nz,NumG,NumI,size(FC,3),Model.NumV+Model.NumTr) : nothing
+  Rad = Model.Radiation == "Gray" ? GrayRadiationCache(backend,FT,M,nz,NumI,Model.RadiationParam) : nothing
   return CacheAuxStructDG{FT,
                         typeof(KV),
                         typeof(Aux),
@@ -37,11 +57,16 @@ function CacheAuxStruct(backend,FT,FE::FiniteElements.DGElement,M,nz,Model,Grid)
                         typeof(SlotE)}(
     Aux,
     KV,
+    KM,
+    KH,
     KernelAbstractions.zeros(backend,FT,M,nz,NumI),
     FC,
     SlotE,
     IndS,
     PtrS,
+    Diff3D,
+    Hyper,
+    Rad,
   )
 end
 
