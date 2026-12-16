@@ -566,7 +566,9 @@ Global.TimeStepper.SimSeconds = SimSeconds
 Global.TimeStepper.SimTime = SimTime
 Global.TimeStepper.CompensatedSum = CompensatedSum
 
-Parallels.InitExchangeData3D(backend,FTB,(OrdPolyZ+1),nz,NumV+NumTr,Exchange)
+# buffers for the state and for the LDG flux q (3 components of NumV+NumTr-1 variables) of
+# --DiffusionTensor, --Smagorinsky and --HyperDDG
+Parallels.InitExchangeData3D(backend,FTB,(OrdPolyZ+1),nz,max(NumV+NumTr,3*(NumV+NumTr-1)),Exchange)
 
 
 # Simulation time

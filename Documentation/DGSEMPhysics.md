@@ -419,8 +419,13 @@ with terrain it contains the metric cross terms that the column operator
 leaves out. The AMF factor of the Rosenbrock stages keeps the column matrix
 $J_D$ of Section 9.1 (the horizontal parts are explicit, stable for
 $\Delta t \lesssim \Delta x_{\min}^2/K$). The element nodes on two edges are
-written through the slots of the Riemann fluxes (no atomics). One process
-only for now: the gradient and $\rho K$ of the halo nodes are not exchanged.
+written through the slots of the Riemann fluxes (no atomics). MPI: the value
+at a rank boundary edge comes from the halo of the state (exchanged for the
+Riemann fluxes), the flux $q$ from its own halo exchange, sent after the flux
+kernel and received after the volume and vertical face parts of the
+divergence, which hide the exchange. 4 GPUs against 1 GPU (TJ16, nPanel 20,
+6 h, 2026-12-16): relative difference 2–5e-9 with HyperDDG and Smagorinsky,
+6e-9 without, i.e. round-off.
 
 ### 7.5 Smagorinsky–Lilly diffusion (`--Smagorinsky`)
 
@@ -455,7 +460,14 @@ the explicit limit. θ is the prognostic θ_m. The tensor is
 Cartesian components. `ρ(K_B + K_v)` (`KV`) and the momentum value (`KM`)
 enter the column matrix of the AMF factor (9.1), the horizontal part is
 explicit (`K_h Δt/Δh²` is about 1e-5 for `s = S0`). Same K for momentum and
-scalars. One process only, like 7.4.
+scalars. MPI as in 7.4.
+
+TJ16 with the defaults (Cs 0.2, S0 1e-5, nPanel 20, ExpElem 16 o4, dt 50,
+2026-12-16, jobs 29779508, 29780021): NaN between day 1.5 and 1.75, at the
+onset of convection; P rises to 3.5–4.6 mm/day at day 1.25–1.5 (1.2–1.6 in the
+other runs), max w 2.3 m/s, vertical Courant number 1.9. The run with
+`--HyperDDG=1e14` passes 125 days; HyperDDG is the horizontal dissipation of
+the long DG runs.
 
 ### 7.6 Horizontal hyperviscosity (`--HyperDDG`)
 
@@ -473,8 +485,8 @@ conserved. One coefficient for all components; the vector Laplacian of the
 Cartesian velocity is `∇(∇·v) − ∇×∇×v`, the same as equal `HyperDGrad` and
 `HyperDCurl` in CGSEM. Explicit; with the CGSEM value scaled by the fourth
 power of the node spacing (CGSEM nPanel 32 order 3 about 104 km, DG
-nPanel 20 order 4 about 93 km) `ν ≈ 6.4e14` corresponds to `1e15`. One
-process only.
+nPanel 20 order 4 about 93 km) `ν ≈ 6.4e14` corresponds to `1e15`. MPI as
+in 7.4, with a third exchange of `(ρ, ρψ)` before the second pass.
 
 ## 8 Surface fluxes as the flux at the bottom face
 
@@ -1019,8 +1031,10 @@ DG Conservative, nPanel 20, order 4/4, $\Delta t$ = 50 s, against CGSEM
   CGSEM 0.9–1.0 K and −2.3 K; the near-surface gradient is the same
   ($pprox$ 0.03 K/m), the larger DG values were the larger node distance,
   not missing vertical transport;
-- SST minus the air temperature of the lowest level (moist, $p = p_0(R_dho	heta/p_0)^{1/(1-\kappa_m)}$,
-  $T = p/(ho R_m)$): max / area mean / min 2.1 / −1.4 / −4.7 K (DG) and
+- SST minus the air temperature of the lowest level (moist, $p = p_0(R_d
+ho	heta/p_0)^{1/(1-\kappa_m)}$,
+  $T = p/(
+ho R_m)$): max / area mean / min 2.1 / −1.4 / −4.7 K (DG) and
   2.6 / −1.6 / −5.4 K (CGSEM) at day 0.5, mean about +0.2 K (DG) and
   +0.4 K (CGSEM) after day 10;
 - the onset of convection depends on the horizontal dissipation only:
