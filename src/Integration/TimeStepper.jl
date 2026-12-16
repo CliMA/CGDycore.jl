@@ -55,7 +55,7 @@ function TimeStepper(IntMethod,dt,U,Fcn,Jac,FE,Exchange,Metric,Trans,Phys,Param,
 
   StartAverageTime = StartAverageDays * 3600 * 24
   # averaging if it starts before the end of this call (the time goes on from StartTime)
-  Average = StartAverageTime >= 0 && StartAverageTime < TimeStepper.StartTime + SimTime
+  Average = StartAverageTime >= 0 && StartAverageTime <= TimeStepper.StartTime + SimTime
   if Average
     UAver = KernelAbstractions.zeros(backend,FT,size(U))
     @. UAver = 0
@@ -104,7 +104,7 @@ function TimeStepper(IntMethod,dt,U,Fcn,Jac,FE,Exchange,Metric,Trans,Phys,Param,
           @. @views U[:,:,FE.BoundaryDoF,3] = FT(0)  
           Outputs.unstructured_vtkSphere(U,Trans,FE,Metric,Phys,Global,VelForm,Grid.Form,Proc,ProcNumber;Thermo=Aux,KV=KV)
         end
-        if time[1] >= StartAverageTime && StartAverageTime >= 0.0
+        if Average && time[1] >= StartAverageTime
           Statistics.AverageInTime!(UAver,U,iAv)
           iAv += 1
         end
