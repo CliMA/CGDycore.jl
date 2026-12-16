@@ -441,8 +441,11 @@ terrain it contains the metric cross terms that the column operator leaves
 out. The AMF factor of the Rosenbrock stages keeps the column matrix $J_D$ of
 Section~\ref{sec:amf} (the horizontal parts are explicit, stable for
 $\Delta t \lesssim \Delta x_{\min}^2/K$). The element nodes on two edges are
-written through the slots of the Riemann fluxes (no atomics). One process
-only for now: the gradient and $\rho K$ of the halo nodes are not exchanged.
+written through the slots of the Riemann fluxes (no atomics). MPI: the value
+at a rank boundary edge comes from the halo of the state, the flux $q$ from its
+own halo exchange, overlapped with the volume and vertical face parts of the
+divergence. 4 GPUs against 1 GPU (TJ16, nPanel 20, 6\,h): relative difference
+2--5$\cdot10^{-9}$ with HyperDDG and Smagorinsky, $6\cdot10^{-9}$ without.
 
 \subsection{Smagorinsky--Lilly diffusion (\code{--Smagorinsky})}
 
@@ -485,7 +488,7 @@ $\nabla\cdot(\rho K_T\nabla\mathbf v)$ of the Cartesian components.
 $\rho(K_B+K_v)$ (\code{KV}) and the momentum value (\code{KM}) enter the
 column matrix of the AMF factor, the horizontal part is explicit
 ($K_h\Delta t/\Delta h^2\approx10^{-5}$ for $s=S_0$). Same $K$ for momentum
-and scalars. One process only.
+and scalars. MPI as for the 3-D diffusion.
 
 \subsection{Horizontal hyperviscosity (\code{--HyperDDG})}
 
@@ -506,7 +509,7 @@ velocity is $\nabla(\nabla\cdot\mathbf v)-\nabla\times\nabla\times\mathbf v$,
 the same as equal \code{HyperDGrad} and \code{HyperDCurl} in CGSEM.
 Explicit; with the CGSEM value scaled by the fourth power of the node
 spacing (CGSEM about 104\,km, DG $n_{\text{Panel}}=20$ order 4 about 93\,km)
-$\nu\approx6.4\cdot10^{14}$ corresponds to $10^{15}$. One process only.
+$\nu\approx6.4\cdot10^{14}$ corresponds to $10^{15}$. MPI with a third exchange of $(\rho,\rho\psi)$ before the second pass.
 
 %==============================================================================
 \section{Surface fluxes as the flux at the bottom face}

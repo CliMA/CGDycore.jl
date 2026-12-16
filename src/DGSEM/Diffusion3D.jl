@@ -15,7 +15,9 @@
 # conserved; for a positive semi-definite K_T the operator dissipates. With radial K_T and
 # columns along k (sphere without terrain) the operator equals the column operator.
 # Element nodes on several edges (corners) are written through the slots of CacheAux (SlotE).
-# One process only (the gradient and K of the halo nodes are not exchanged).
+# MPI: phi* of a rank boundary edge comes from the halo of U (exchanged in FcnSplit!), q* from the
+# halo of q, sent after FluxDGKernel! and received after the volume and vertical face parts of the
+# divergence (ExchangeFluxSend / ExchangeFluxRecv!).
 #
 # Smagorinsky-Lilly (--Smagorinsky, Conservative): from the gradient of v and theta of the first
 # pass at every node
@@ -56,6 +58,11 @@ end
 
 # flux q = rho K_T sigma, stored in JS after FluxDGKernel!
 @inline DiffFlux3(Q,K,Iz,ind,id) = (Q[K,Iz,ind,1,id], Q[K,Iz,ind,2,id], Q[K,Iz,ind,3,id])
+
+# halo exchange of q, JS (M,nz,NumG,3,ND) as (M,nz,NumG,3 ND)
+FluxView4(JS) = reshape(JS,size(JS,1),size(JS,2),size(JS,3),size(JS,4)*size(JS,5))
+ExchangeFluxSend(JS,Exchange) = Parallels.ExchangeData3DSendGPU(FluxView4(JS),Exchange)
+ExchangeFluxRecv!(JS,Exchange) = Parallels.ExchangeData3DRecvSetGPU!(FluxView4(JS),Exchange)
 
 # gradient, volume part; the metric of a neighbour node is loaded once for all ND variables
 @kernel inbounds = true function GradVolDGKernel!(JS,@Const(U),@Const(dXdxI),@Const(DW),@Const(DWZ),
@@ -446,10 +453,9 @@ end
   end
 end
 
-function Diffusion3DDG!(F,U,CacheAux,DG::FiniteElements.DGQuad,Metric,Grid,Phys,Global)
+function Diffusion3DDG!(F,U,CacheAux,DG::FiniteElements.DGQuad,Metric,Grid,Phys,Exchange,Global)
   Model = Global.Model
   backend = get_backend(F)
-  Global.ParallelCom.ProcNumber == 1 || error("DiffusionTensor $(Model.DiffusionTensor) runs on one process only")
   Tensor = Model.Smagorinsky ? DiffSmagorinsky : DiffusionTensorType(Model.DiffusionTensor)
   Cart = Grid.Form isa Grids.CartesianGrid
   ivS, ivE = DiffusionRange(Model)
@@ -492,11 +498,13 @@ function Diffusion3DDG!(F,U,CacheAux,DG::FiniteElements.DGQuad,Metric,Grid,Phys,
   KFlux! = FluxDGKernel!(backend,(M,Nz,min(max(div(NT,M * Nz),1),NumI)))
   KFlux!(JS,Metric.invJ,KV,CacheAux.KM,CacheAux.KH,Metric.xS,ivS,Val(ND),Val(Tensor),Val(Cart);
     ndrange=(M,Nz,NumI))
-  # divergence of q
+  # divergence of q, the halo of q in flight during the volume and vertical face parts
+  ExchangeFluxSend(JS,Exchange)
   KDivVol! = DivVolDGKernel!(backend,(N,N,NzG,1))
   KDivVol!(F,JS,Metric.dXdxI,DG.DW,DG.V.DWZ,DG.Glob,ivS,Val(ND),Val(N),Val(M);ndrange=(N,N,M*Nz,NF))
   KDivFaceV! = DivFaceVDGKernel!(backend,(Nz+1,NumIG))
   KDivFaceV!(F,JS,Metric.NV,Metric.VolSurfV,ivS,Val(ND),Val(M);ndrange=(Nz+1,NumI))
+  ExchangeFluxRecv!(JS,Exchange)
   KDivFaceH! = DivFaceHDGKernel!(backend,(M,Nz,DoFEG,1))
   KDivFaceH!(F,C.FCD,JS,DG.GlobE,CacheAux.SlotE,Grid.EF,Metric.NH,Metric.VolSurfH,DG.wF,NF,ivS,
     Val(ND);ndrange=(M,Nz,DoFE,NE))
