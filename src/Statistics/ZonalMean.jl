@@ -220,11 +220,15 @@ end
 # which the transport and the limiter conserve; the last column is the vapour summed with
 # M = sum J without weights. One line per sample in <vtkFileName>_budget.txt; with MPI the
 # columns on the boundaries between processes are counted on each of them.
+# DGSEM (WaterBudgetStructDG): the M nodes of each element with the weights J wZ wH as
+# ZonalMeanStructDG, the columns 1:NumI, the last column equals the vapour.
 mutable struct WaterBudgetStruct
   Interval::Float64
   NextTime::Float64
+  M::Int
   W::Matrix{Float64}
   WU::Matrix{Float64}
+  WZ::Matrix{Float64}
   WS::Vector{Float64}
   FileName::String
 end
@@ -245,13 +249,22 @@ function WaterBudgetStruct(Metric,nz,Hours,FileName;append=false,Mask=nothing)
     end
     WS[ic] = W[1,ic] / dzH[1,ic]
   end
+  return WaterBudgetInit(1,W,WU,dzH[1:nz,:],WS,Hours,FileName,append)
+end
+
+function WaterBudgetStructDG(DG,Metric,nz,Hours,FileName;append=false)
+  ZM = ZonalMeanStructDG(DG,Metric,nz,Hours,0,FileName)
+  return WaterBudgetInit(ZM.M,ZM.W,ZM.W,ZM.WZ,ZM.WS,Hours,FileName,append)
+end
+
+function WaterBudgetInit(M,W,WU,WZ,WS,Hours,FileName,append)
   # after a restart the lines are appended to the file of the run before
   if !append && (!MPI.Initialized() || MPI.Comm_rank(MPI.COMM_WORLD) == 0)
     open(FileName,"w") do io
       println(io,"# time[d] vapour[kg] condensate[kg] drymass[kg] P[kg/s] E[kg/s] Pacc[kg] area[m^2] vapour_noweights[kg]")
     end
   end
-  return WaterBudgetStruct(3600.0 * Hours,0.0,W,WU,WS,FileName)
+  return WaterBudgetStruct(3600.0 * Hours,0.0,M,W,WU,WZ,WS,FileName)
 end
 
 function WaterBudgetSample!(WB::WaterBudgetStruct,time,U,p,SurfaceData,Metric,Phys,Model)
@@ -268,22 +281,24 @@ function WaterBudgetSample!(WB::WaterBudgetStruct,time,U,p,SurfaceData,Metric,Ph
   PrecipAccH = C !== nothing ? Array(C.PrecipAcc) : nothing
   RhoVPos = Model.RhoVPos
   RhoCPos = Model.RhoCPos
+  M = WB.M
   nz = size(UH,2)
   Sum = zeros(8)
-  for ic in axes(UH,3)
+  for ic in axes(WB.W,2)
     Precip = 0.0
-    for iz = 1 : nz
-      Rho = UH[1,iz,ic,1]
-      RhoV = UH[1,iz,ic,RhoVPos]
-      RhoC = RhoCPos > 0 ? UH[1,iz,ic,RhoCPos] : 0.0
-      Sum[1] += WB.W[iz,ic] * RhoV
-      Sum[8] += WB.WU[iz,ic] * RhoV
-      Sum[2] += WB.W[iz,ic] * RhoC
-      Sum[3] += WB.W[iz,ic] * (Rho - RhoV - RhoC)
+    for iz = 1 : nz, K = 1 : M
+      iL = (iz - 1) * M + K
+      Rho = UH[K,iz,ic,1]
+      RhoV = UH[K,iz,ic,RhoVPos]
+      RhoC = RhoCPos > 0 ? UH[K,iz,ic,RhoCPos] : 0.0
+      Sum[1] += WB.W[iL,ic] * RhoV
+      Sum[8] += WB.WU[iL,ic] * RhoV
+      Sum[2] += WB.W[iL,ic] * RhoC
+      Sum[3] += WB.W[iL,ic] * (Rho - RhoV - RhoC)
       if PrecipH === nothing
-        T = pH[1,iz,ic] / (Phys.Rd * (Rho - RhoV - RhoC) + Phys.Rv * RhoV)
+        T = pH[K,iz,ic] / (Phys.Rd * (Rho - RhoV - RhoC) + Phys.Rv * RhoV)
         RhoVS = Thermodynamics.fpws(T,Phys) / (Phys.Rv * T)
-        Precip += Model.RelCloud * Model.Rain * max(RhoV - RhoVS,0.0) * dzH[iz,ic]
+        Precip += Model.RelCloud * Model.Rain * max(RhoV - RhoVS,0.0) * WB.WZ[iL,ic]
       end
     end
     if PrecipH !== nothing

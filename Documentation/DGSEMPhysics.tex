@@ -986,6 +986,14 @@ Cartesian momentum in east, north and up components, the surface fluxes at
 the surface node. The averaging clock goes on across the chunks of the bench
 runs.
 
+\paragraph{Water budget} (\code{--WaterBudgetHours}) as for CGSEM
+(\code{Statistics.WaterBudgetStructDG}, \code{<vtkFileName>\_budget.txt}):
+vapour, condensate and dry mass with the weights $J w_Z w_H$ of the zonal
+means, precipitation and evaporation at the surface node, columns 1:NumI (each
+column on one rank). The column \code{vapour\_noweights} equals the vapour.
+Tested on the Mac (nPanel 6, 2 days): the precipitation agrees with the bench
+lines, $dW/dt = E - P$.
+
 \subsection*{One-dimensional tracer column}
 A tracer in a 3\,km column with constant $K$, the LDG operator and the
 bottom-face flux of Section~\ref{sec:ldg} and \ref{sec:bottomflux}, against
