@@ -423,9 +423,11 @@ function Solve!(k,v,Jac::JacDiff,fac,DG::FiniteElements.DGElement,Metric,Global)
   Cart = Global.Grid.Form isa Grids.CartesianGrid
   VI = Model.ModelType == "VectorInvariant"
   Surf = Model.SurfaceFlux || Model.SurfaceFluxMom
+  # the evaporation adds mass (Surfaces.SurfaceFlux with State Moist)
+  MassPos = Model.SurfaceFlux && Model.State == "Moist" && !Model.TracerOnly ? Model.RhoVPos : 0
   @views KSolveDiffusionDGKernel!(k[:,:,1:NumI,:],Jac.bM,Jac.Crow,Jac.Rho,Jac.K,Jac.KM,Metric.J,Metric.dz,
     DG.V.DSZ,DG.V.wZ,Jac.Cs,Metric.VolSurfV,Jac.DTke,Jac.UJ,Metric.xS,eltype(k)(fac),ivS,ivE,
-    Model.TkePos,Val(M),Val(Surf),Val(Model.Turbulence),Val(Model.SurfaceRobin),
+    Model.TkePos,MassPos,Val(M),Val(Surf),Val(Model.Turbulence),Val(Model.SurfaceRobin),
     Val(Model.ImplicitVerticalAdvection),Val(Cart),Val(VI),ndrange=(NumI,))
 end
 
@@ -518,9 +520,13 @@ end
 # -(G*_t phi*_t - G*_b phi*_b), so the column sum is conserved. The upwind value from below
 # couples row 1 to node M of the lower element (Al), from above row M to node 1 of the upper
 # element (Crow), as the diffusion.
+# MassPos > 0: the surface flux of rho q_v at MassPos also enters rho (evaporation). L and A keep
+# the column sum, so the solve changes the column mass of rho q_v only by the implicit part of the
+# surface flux; the same change goes to rho at the surface node, where the surface flux enters F,
+# else the dry mass rho - rho q_v - rho q_c drifts (1e-10 per day in TJ16).
 @kernel inbounds = true function SolveDiffusionDGKernel!(k,bM,Crow,@Const(Rho),@Const(KVS),@Const(KM),@Const(J),
   @Const(dz),@Const(D),@Const(wZ),@Const(Cs),@Const(VolSurfV),@Const(DTke),@Const(UJ),@Const(xS),
-  fac,ivS,ivE,TkePos,::Val{M},::Val{SURF},::Val{TKE},::Val{ROBIN},::Val{ADV},::Val{CART},
+  fac,ivS,ivE,TkePos,MassPos,::Val{M},::Val{SURF},::Val{TKE},::Val{ROBIN},::Val{ADV},::Val{CART},
   ::Val{VI}) where {M,SURF,TKE,ROBIN,ADV,CART,VI}
   IC, = @index(Global, NTuple)
   NumI = @uniform @ndrange()[1]
@@ -537,9 +543,17 @@ end
     y = MVector{M,FT}(undef)
     piv = MVector{M,Int}(undef)
     k1, k2, k3 = RadialUnit(xS,IC,Val(CART))
+    dMass = FT(0)
     # the surface flux couples the first row with the mean of the lowest element, the matrices
     # differ between the variables
     for iv = ivS : ivE
+      if iv == MassPos
+        for Iz = 1 : Nz
+          @unroll for i = 1 : M
+            dMass -= wZ[i] * J[i,Iz,IC] * k[i,Iz,IC,iv]
+          end
+        end
+      end
       # momentum: K of KM (Smagorinsky without the boundary layer K unless VerticalDiffusionMom)
       KV = iv <= 4 ? KM : KVS
       bMPrevM = FT(0)
@@ -681,9 +695,14 @@ end
       for Iz = 1 : Nz
         @unroll for i = 1 : M
           k[i,Iz,IC,iv] = Rho[i,Iz,IC] * k[i,Iz,IC,iv] + UJ[i,Iz,IC,iv] / UJ[i,Iz,IC,1] * k[i,Iz,IC,1]
+          if iv == MassPos
+            dMass += wZ[i] * J[i,Iz,IC] * k[i,Iz,IC,iv]
+          end
         end
       end
     end
+    # after all variables, which use k_rho in their right hand side
+    k[1,1,IC,1] += dMass / (wZ[1] * J[1,1,IC])
   end
 end
 

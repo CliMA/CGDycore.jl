@@ -604,6 +604,20 @@ one; the linearization enters only the stage matrix. For the momentum the
 linearization uses all three Cartesian components (the flux acts on the
 tangential part only); this is again an approximation of the Jacobian.
 
+The evaporation adds mass: \code{Surfaces.SurfaceFlux} puts the vapour flux
+also into $\rho$, but the implicit surface term acts on $\rho q_v$ only, and
+$\rho$ is not part of the column solve. The solve therefore changes the column
+integral $\sum w_Z J\,k_{\rho q_v}$ without changing $k_\rho$, and the dry mass
+drifts (about $4\cdot10^{-8}$ in 300 days on nPanel 20). With surface fluxes
+and State Moist the kernel adds this change to $k_\rho$ at the surface node,
+\begin{equation}
+k_{\rho,1} \mathrel{+}= \frac{1}{w_1 J_1}\sum_i w_{Z,i} J_i
+\left(k^{\rm new}_{\rho q_v,i} - k^{\rm old}_{\rho q_v,i}\right).
+\end{equation}
+Mac test (nPanel 6, 8 elements of order 4, 5 days): the dry mass stays at
+round-off ($\le 2\cdot10^{-16}$, before up to $1.7\cdot10^{-10}$);
+precipitation, evaporation, vapour and $\max w$ are unchanged.
+
 \subsection{Block Thomas algorithm}
 The matrix $R - \gamma\Delta t\,L$ of a column is block tridiagonal with
 $M\times M$ blocks. The coupling to the element below enters only through
