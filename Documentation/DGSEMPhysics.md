@@ -918,6 +918,14 @@ element (OrdPolyZ + 1 per element), weights $J w_Z w_H$, the Cartesian
 momentum in east, north and up components, the surface fluxes at the surface
 node. The averaging clock goes on across the chunks of the bench runs.
 
+**Water budget** (`--WaterBudgetHours`) as for CGSEM
+(`Statistics.WaterBudgetStructDG`, `<vtkFileName>_budget.txt`): vapour,
+condensate and dry mass with the weights $J w_Z w_H$ of the zonal means,
+precipitation and evaporation at the surface node, columns 1:NumI (each column
+on one rank). The column "vapour_noweights" equals the vapour. Tested on the
+Mac (nPanel 6, 2 days): the precipitation agrees with the bench lines,
+$dW/dt = E - P$.
+
 ### One-dimensional tracer column
 
 A tracer in a 3 km column with constant $K$, the LDG operator and the
