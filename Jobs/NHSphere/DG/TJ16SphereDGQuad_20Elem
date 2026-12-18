@@ -1,0 +1,93 @@
+#!/bin/bash
+# Moist Held-Suarez aquaplanet of Thatcher and Jablonowski (2016) with DGSEM, the physics of
+# Jobs/NHSphere/CG/TJ16Sphere_32Elem (Documentation/DGSEMPhysics.md): Held-Suarez relaxation,
+# bulk surface fluxes of theta and q_v (C_H = C_E = 4.4e-3, K with z_a = 50 m, surface node state
+# --SurfaceRobin), implicit vertical diffusion in the Rosenbrock stages, relaxation towards
+# saturation (SimpleMicrophysicsPot, RelCloud 1e-3, all condensate rains out), sponge RelaxH.
+# SST and initial state with T0E = 299 K, T0P = 270 K (CGPARAM): the surface air is at most 1 K
+# colder than the sea. Grid: order 4, nPanel 20, 16 elements from 30 m to 1500 m (65 values per
+# column), comparable in degrees of freedom to CG nPanel 32 with 48-64 layers.
+# HyperDDG 1e14 is needed for long runs: without it the run went NaN between day 100 and 125,
+# Smagorinsky (Cs 0.2) at day 1.5.
+# 2026-12-16, 4 GPUs, 300 days in 6.5 h (chain of 5-day chunks, Jobs/NHSphere/TJ16), stable;
+# days 100-300: P = E = 2.01 mm/day (CG 2.05), jets 60.5 m/s at 29 deg and 182 hPa (CG 63.5 m/s,
+# 174 hPa), equatorial P 12.5 mm/day (CG 12.1), max w 2.7-4.4 m/s near the equator (CG 1.0-1.7).
+# The dry mass drifted to 4e-8 at day 300; fixed in 431d0e3 (mass of the implicit evaporation).
+# Saturation adjustment instead of the relaxation: --TypeMicrophysics=Adjustment.
+export CGPARAM=${CGPARAM:-"T0E=299,T0P=270"}
+julia --project Examples/DriverDG.jl \
+  --Problem="HeldSuarezMoistSphere" \
+  --FloatTypeBackend="Float64" \
+  --NumberThreadGPU=256 \
+  --NumberThreadTriGPU=32 \
+  --NumV=5 \
+  --NumAux=4 \
+  --pAuxPos=1 \
+  --GPAuxPos=2 \
+  --NumTr=2 \
+  --RhoVPos=6 \
+  --RhoCPos=7 \
+  --ModelType="Conservative" \
+  --Equation="CompressibleShallow" \
+  --State="Moist" \
+  --Discretization="DG" \
+  --FluxDG="KennedyGruberGrav" \
+  --InterfaceFluxDG="RiemannLMARS" \
+  --Buoyancy=false \
+  --Coriolis=true \
+  --Damping=true \
+  --StrideDamp=10000 \
+  --Relax=1.0e-3 \
+  --RelaxH=1.0e-4 \
+  --VerticalDiffusion=true \
+  --VerticalDiffusionMom=false \
+  --SurfaceFlux=true \
+  --SurfaceFluxMom=false \
+  --SurfaceScheme="Bulk" \
+  --BulkCE=4.4e-3 \
+  --EddyZa=50 \
+  --SurfaceRobin=true \
+  --LandClass=2 \
+  --Forcing=true \
+  --Microphysics=true \
+  --TypeMicrophysics="SimpleMicrophysicsPot" \
+  --RelCloud=1.e-3 \
+  --Rain=1 \
+  --Upwind=true \
+  --HorLimit=true \
+  --HyperDDG=1.e14 \
+  --Decomp="EqualArea" \
+  --SimDays=300 \
+  --SimHours=0 \
+  --SimMinutes=0 \
+  --SimSeconds=0 \
+  --vtkFileName="output/VTK/TJ16/DG20Quad" \
+  --PrintSeconds=0 \
+  --PrintMinutes=0 \
+  --PrintHours=0 \
+  --PrintDays=10000 \
+  --PrintTime=0 \
+  --OrdPrint=1 \
+  --OrdPrintZ=1 \
+  --StartAverageDays=100 \
+  --ZonalMeanHours=6 \
+  --WaterBudgetHours=24 \
+  --Flat=true \
+  --dtau=50 \
+  --dtauSmall=50 \
+  --IntMethod="Rosenbrock" \
+  --Table="SSP-Knoth" \
+  --TopoS="" \
+  --Stretch=true \
+  --StretchType="ExpElem" \
+  --dzBottom=30 \
+  --dzTop=1500 \
+  --GridForm="Spherical" \
+  --GridType="CubedSphere" \
+  --nz=16 \
+  --nPanel=20 \
+  --H=30000.0 \
+  --OrdPoly=4 \
+  --OrdPolyZ=4 \
+  --MetricType="Double" \
+  "$@"
