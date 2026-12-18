@@ -26,6 +26,9 @@
 # E = P = 1.73-1.75 mm/day (days 500-1000), jets 59-60 m/s at 30 deg and 190 hPa, global-mean T
 # 244 K. The P of 2.4 mm/day of the earlier runs came from sums without the GLL weights in the
 # diagnostics (now Metric.MMass); the transport with the limiter conserves the tracers.
+# 2026-12-16, 1 GPU, 300 days with the relaxation, dtau 100, T0E = 299 K, T0P = 270 K (CGPARAM),
+# comparison with Jobs/NHSphere/DG/TJ16SphereDGQuad_20Elem (calls in Jobs/NHSphere/TJ16): days
+# 100-300 P = E = 2.05 mm/day, jets 63.5 m/s at 29 deg and 174 hPa, equatorial P 12.1 mm/day.
 julia --project Examples/DriverCG.jl \
   --Problem="HeldSuarezMoistSphere" \
   --NumberThreadGPU=256 \
