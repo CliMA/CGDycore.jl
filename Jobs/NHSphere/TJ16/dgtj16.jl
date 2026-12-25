@@ -1,12 +1,13 @@
-# DGSEM TJ16 aquaplanet in chunks of CHUNKDAYS days and CHUNKHOURS hours (driver options with
-# --SimDays=CHUNKDAYS --SimHours=CHUNKHOURS),
+# DGSEM TJ16 aquaplanet in chunks of CHUNKDAYS days, CHUNKHOURS hours and CHUNKMINUTES minutes
+# (driver options with --SimDays=CHUNKDAYS --SimHours=CHUNKHOURS --SimMinutes=CHUNKMINUTES),
 # after every chunk one line of global diagnostics: precipitation, vapour, dry mass, winds, q_v, Courant
 t0 = time_ns()
 # the driver without its MPI.Finalize (the diagnostics reduce over the ranks), finalized at the end
 DriverFile = joinpath(pwd(), "Examples", "DriverDG.jl")
 include_string(Main, replace(read(DriverFile, String), "MPI.Finalize()" => ""), DriverFile)
 nChunk = parse(Int, get(ENV, "NCHUNK", "10"))
-chunk = parse(Int, get(ENV, "CHUNKDAYS", "10")) + parse(Int, get(ENV, "CHUNKHOURS", "0")) / 24
+chunk = parse(Int, get(ENV, "CHUNKDAYS", "10")) + parse(Int, get(ENV, "CHUNKHOURS", "0")) / 24 +
+  parse(Int, get(ENV, "CHUNKMINUTES", "0")) / 1440
 NI = DG.NumI
 # MPI: sums and extrema over the ranks, the location of an extremum from the rank that holds it
 comm = MPI.COMM_WORLD
@@ -49,21 +50,53 @@ function Pinst(UH)
   end
   return Model.Rain * Model.RelCloud * gsum(S) / AreaS * 86400
 end
+# env COLDUMP=1: after every chunk the columns with the largest |w| and the largest horizontal
+# wind, printed by the rank that holds it: per node the height, w, u_h, theta, q_v, the
+# supersaturation q_v - q_vs and q_c
+ColDump = get(ENV, "COLDUMP", "0") == "1"
+xwZ = DG.V.xwZCPU
+function coldump(day, UH, i, wloc, name="max|w|")
+  r = argmax(MPI.Allgather(Float64(wloc), comm)) - 1
+  MPI.Comm_rank(comm) == r || return
+  n = nvec[i]
+  io = IOBuffer()
+  println(io, "column day $(round(day, digits=4)) lat $(round(rad2deg(xS[2,i]), digits=2)) ",
+    "lon $(round(rad2deg(xS[1,i]), digits=2)) $name $(round(wloc, sigdigits=3))")
+  println(io, " iz K    z[m]  w[m/s] uh[m/s] theta[K] qv[g/kg] qv-qvs[g/kg] qc[g/kg]")
+  z = 0.0
+  for iz in axes(UH,2)
+    for K in axes(UH,1)
+      rho = UH[K,iz,i,1]
+      w = (n[1]*UH[K,iz,i,2] + n[2]*UH[K,iz,i,3] + n[3]*UH[K,iz,i,4]) / rho
+      uh = sqrt(max((UH[K,iz,i,2]^2 + UH[K,iz,i,3]^2 + UH[K,iz,i,4]^2) / rho^2 - w^2, 0.0))
+      qc = RC > 0 ? UH[K,iz,i,RC] : 0.0
+      a, = CGSEM.CondensationState(rho,UH[K,iz,i,5],UH[K,iz,i,RV],qc,Phys)
+      println(io, lpad(iz,3), lpad(K,2), lpad(round(z + (1 + xwZ[K]) / 2 * dzH[iz,i], digits=0), 8),
+        lpad(round(w, digits=3), 8), lpad(round(uh, digits=2), 8), lpad(round(UH[K,iz,i,5] / rho, digits=2), 9),
+        lpad(round(1000 * UH[K,iz,i,RV] / rho, digits=3), 9), lpad(round(-1000 * a / rho, digits=4), 13),
+        lpad(round(1000 * qc / rho, digits=4), 9))
+    end
+    z += dzH[iz,i]
+  end
+  print(String(take!(io))); flush(stdout)
+end
 function diag(day, UH, Pacc0, Pacc1, W0, dry0)
   W = gsum(sum(Jw .* UH[:,:,1:NI,RV])) / AreaS
   P = Model.Condensation === nothing ? Pinst(UH) : gsum(sum(Area .* (Pacc1 .- Pacc0))) / AreaS / chunk
   q = UH[:,:,1:NI,RV] ./ UH[:,:,1:NI,1]
-  wmax = 0.0; umax = 0.0; C1 = 0.0; locu = (0.0, 0, 0); locw = (0.0, 0, 0)
+  wmax = 0.0; umax = 0.0; C1 = 0.0; locu = (0.0, 0, 0); locw = (0.0, 0, 0); iw = 1; iu = 1
   for i in 1:NI, iz in axes(UH,2), k in axes(UH,1)
     n = nvec[i]; r = VI ? 1.0 : UH[k,iz,i,1]
     m = (UH[k,iz,i,2], UH[k,iz,i,3], UH[k,iz,i,4])
     w = (n[1]*m[1] + n[2]*m[2] + n[3]*m[3]) / r
     uh = sqrt(max(sum(abs2, m) / r^2 - w^2, 0.0))
-    abs(w) > wmax && (locw = (round(rad2deg(xS[2,i]), digits=1), iz, k))
-    uh > umax && (locu = (round(rad2deg(xS[2,i]), digits=1), iz, k))
+    abs(w) > wmax && (locw = (round(rad2deg(xS[2,i]), digits=1), iz, k); iw = i)
+    uh > umax && (locu = (round(rad2deg(xS[2,i]), digits=1), iz, k); iu = i)
     wmax = max(wmax, abs(w)); umax = max(umax, uh)
     C1 = max(C1, abs(w) * dtau / (wZ[k] * dzH[iz,i] / 2))
   end
+  ColDump && coldump(day, UH, iw, wmax)
+  ColDump && coldump(day, UH, iu, umax, "max|uh|")
   wmax, locw = gmax(wmax, locw)
   umax, locu = gmax(umax, locu)
   C1 = gmaxv(C1)
@@ -108,7 +141,8 @@ else
 end
 Pacc0 = zeros(NI)
 # model time at the start of this job [d]
-tprev = (Global.TimeStepper.StartTime - (Global.TimeStepper.SimTime + 86400 * Global.TimeStepper.SimDays + 3600 * Global.TimeStepper.SimHours)) / 86400
+tprev = (Global.TimeStepper.StartTime - (Global.TimeStepper.SimTime + 86400 * Global.TimeStepper.SimDays + 3600 * Global.TimeStepper.SimHours +
+  60 * Global.TimeStepper.SimMinutes)) / 86400
 for ic in 1:nChunk
   global W0, Pacc0
   ic > 1 && Integration.TimeStepper(MethodInt,dt,U,Fcn,Jac,DG,Exchange,Metric,Trans,Phys,Param,Grid,Global,Grid.Type,VelForm)
