@@ -571,6 +571,7 @@ function Jac!(U,fac,DG,Metric,Phys,Cache,JCache::JacOneSided,Global)
     JCache.VI = true
     FillCoeffVI!(JCache.Th,JCache.Al,JCache.Rm,JCache.Ps,JCache.Pi,JCache.Cs,U,Phys,Global.Model)
   else
+    InternalEnergyDG(Global.Model) && error("State $(Global.Model.State) needs HEVISolver HDG")
     FillThetaAlpha!(JCache.Th,JCache.Al,U,Phys)
   end
   FillJacOneSided!(JCache,DG,Metric,eltype(U)(1) / fac,Phys)

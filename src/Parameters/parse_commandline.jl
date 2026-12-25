@@ -691,6 +691,11 @@ function parse_commandline()
     arg_type = String
     default = "HDG"
 
+    "--JacTE"
+    help = "HDG Jacobian of the total energy: Exact (energy row in X = rho E - phi rho), ExactH (Exact with the horizontal momentum increment in the pressure) or Theta (rho theta Jacobian with the change of variables rho E <-> rho theta of TrixiAtmo)"
+    arg_type = String
+    default = "ExactH"
+
     "--HyperVisc"
     help = "HyperViscosity"
     arg_type = Bool

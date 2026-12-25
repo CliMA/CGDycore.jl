@@ -388,6 +388,7 @@ Base.@kwdef mutable struct ModelStruct{FT}
   SurfaceFluxValues::Any
   MetricType::FiniteElements.MetricDifferentiation
   HEVISolver::String
+  JacTE::String
   ThetaMeanDG::String
   PressureGradient::String
   VelocityFrame::Models.VelocityFrame
@@ -521,6 +522,7 @@ function ModelStruct{FT}() where FT <:AbstractFloat
   SurfaceFluxValues = ""
   MetricType = FiniteElements.SingleDifferentiation()
   HEVISolver = "HDG"
+  JacTE = "ExactH"
   ThetaMeanDG = "Log"
   PressureGradient = "Standard"
   VelocityFrame = Models.SphericalFrame()
@@ -649,6 +651,7 @@ function ModelStruct{FT}() where FT <:AbstractFloat
    SurfaceFluxValues,
    MetricType,
    HEVISolver,
+   JacTE,
    ThetaMeanDG,
    PressureGradient,
    VelocityFrame,

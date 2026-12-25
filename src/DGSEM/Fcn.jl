@@ -26,12 +26,16 @@ function PressureExner!(Aux,U,NodeS,NodeE,Model,Phys,Form,NumberThreadGPU)
   KPressureExnerKernel! = PressureExnerKernel!(backend,group)
   KPressureExnerKernel!(AuxV,UV,Model.Pressure,MNz*(NodeS-1),ExnerPos,Rdp0,ex,
     FT(Phys.kappa),FT(1)/FT(Phys.p0),Model.RhoVPos,Model.RhoCPos,Model.TAuxPos,
-    Val(Model.State == "Moist"),ndrange=ndrange)
+    Val(Model.State == "Moist"),Val(TotalEnergyDG(Model)),Model.GPAuxPos,FT(Phys.Rd)/FT(Phys.Cvd),
+    NoPhiDG(Model) ? FT(0) : FT(1),ndrange=ndrange)
 end
 
-# Moist: pressure and temperature (at TAuxPos) of the moist pressure law (Models.MoistDG)
+# Moist: pressure and temperature (at TAuxPos) of the moist pressure law (Models.MoistDG);
+# total energy rho E = rho e + 1/2 rho |v|^2 + rho phi (State DryTotalEnergy):
+# p = Rd / cv (rho E - 1/2 |rho v|^2 / rho - rho phi) with phi = Aux[..,GPPos], PhiFac = 0
+# without the potential energy (State DryTotalEnergyNoPhi)
 @kernel inbounds = true function PressureExnerKernel!(Aux,@Const(U),Pressure,Off,ExnerPos,Rdp0,ex,
-  Kappa,invp0,RhoVPos,RhoCPos,TAuxPos,::Val{MOIST}) where {MOIST}
+  Kappa,invp0,RhoVPos,RhoCPos,TAuxPos,::Val{MOIST},::Val{TOTAL},GPPos,RdCv,PhiFac) where {MOIST,TOTAL}
   I, = @index(Global, NTuple)
 
   N = @uniform @ndrange()[1]
@@ -50,6 +54,10 @@ end
         Aux[Off+I,ExnerPos] = Pi
         Aux[Off+I,ThRhoAuxPos] = p * invp0 / (Rdp0 * U[Off+I,1] * Pi)
       end
+    elseif TOTAL
+      Rho = U[Off+I,1]
+      Aux[Off+I,1] = RdCv * (RhoTh - eltype(U)(0.5) * (U[Off+I,2]^2 + U[Off+I,3]^2 + U[Off+I,4]^2) / Rho -
+        PhiFac * Rho * Aux[Off+I,GPPos])
     else
       Aux[Off+I,1] = Pressure(RhoTh)
     end

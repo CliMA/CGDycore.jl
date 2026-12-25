@@ -129,6 +129,7 @@ OrdPoly = parsed_args["OrdPoly"]
 OrdPolyZ = parsed_args["OrdPolyZ"]
 MetricType = parsed_args["MetricType"]
 HEVISolver = parsed_args["HEVISolver"]
+JacTE = parsed_args["JacTE"]
 ThetaMeanDG = parsed_args["ThetaMeanDG"]
 SoundSpeedDG = parsed_args["SoundSpeedDG"]
 # Viscosity
@@ -326,6 +327,7 @@ Model.State = State
 Model.ModelType = ModelType
 Model.MetricType = FiniteElements.MetricDifferentiation(MetricType,FiniteElements.DoubleDifferentiation())
 Model.HEVISolver = HEVISolver
+Model.JacTE = JacTE
 Model.ThetaMeanDG = ThetaMeanDG
 Model.SoundSpeedDG = SoundSpeedDG
 
@@ -417,6 +419,11 @@ if Problem == "HeldSuarezMoistSphere"
   Model.InitialProfile, = Examples.HeldSuarezMoistExample()(Param,Phys;Cartesian=true)
 end
 U = Examples.InitialConditions(backend,FTB,DG,Metric,Phys,Global,Model.InitialProfile,Param)
+if State in ("DryInternalEnergy","DryTotalEnergy","DryTotalEnergyNoPhi")
+  # the profiles give rho theta: rho e = cv / Rd p(rho theta), rho E below with phi
+  @views @. U[:,:,:,5] = FTB(Phys.Cvd / Phys.Rd * Phys.p0) *
+    (FTB(Phys.Rd / Phys.p0) * U[:,:,:,5])^FTB(1 / (1 - Phys.kappa))
+end
 
 (pAuxPos > 0 && GPAuxPos > 0) || error("DG needs the pressure and the geopotential in the auxiliary fields, set pAuxPos=1 and GPAuxPos=2")
 DGSEM.SetFluxes!(Model,Discretization,FTB,FluxDG,DensityMeanDG,InterfaceFluxDG,Param,Phys,pAuxPos,GPAuxPos,P.cS)
@@ -450,6 +457,15 @@ elseif State == "Moist"
   Model.Pressure = Pressure
   Model.dPresdRhoTh = dPresdRhoTh
   Model.dPresdRho = dPresdRho
+elseif State in ("DryInternalEnergy","DryTotalEnergy","DryTotalEnergyNoPhi")
+  # rho e = rho cv T at position 5 (internal energy fluxes EnergyEC and RiemannEnergyES) or
+  # rho E = rho e + 1/2 rho |v|^2 + rho phi (TotalEnergyEC and RiemannLMARSTotal, the pressure
+  # from rho E in DGSEM.PressureExner!)
+  ModelType == "Conservative" || error("State $State needs ModelType Conservative")
+  Pressure, dPresdRhoTh, dPresdRho = Models.DryInternalEnergyDG()(Phys)
+  Model.Pressure = Pressure
+  Model.dPresdRhoTh = dPresdRhoTh
+  Model.dPresdRho = dPresdRho
 elseif State  == "ShallowWater"  
   Model.Pressure = Models.ShallowWaterStateDG()(Phys)
 end
@@ -477,7 +493,8 @@ if Forcing
       TAuxPos=Model.TAuxPos,Cartesian=true,Relax=Model.Radiation == "none")
   else
     Model.Force = Sources.HeldSuarezDryForcing()(Param,Model.RhoPos,Model.uPos,Model.vPos,
-      Model.wPos,Model.RhoThPos,Model.pAuxPos,Examples.VelocityC())
+      Model.wPos,Model.RhoThPos,Model.pAuxPos,Examples.VelocityC();
+      Energy=State == "DryInternalEnergy" ? 1 : State in ("DryTotalEnergy","DryTotalEnergyNoPhi") ? 2 : 0,Cv=FTB(Phys.Cvd))
   end
 end  
 
@@ -487,6 +504,14 @@ if Damping
   Model.Damp = Damp
 end
 Model.GeoPotential = Sources.GeoPotentialDeep()(GPAuxPos,FTB(RadEarth),Grid.Form)
+if State in ("DryTotalEnergy","DryTotalEnergyNoPhi")
+  # rho E = rho e + 1/2 |rho v|^2 / rho + rho phi (without rho phi for DryTotalEnergyNoPhi)
+  AuxPhi = KernelAbstractions.zeros(backend,FTB,size(U,1),size(U,2),DG.NumG,NumAux)
+  DGSEM.GeoPot(AuxPhi,DG,Metric,Exchange,Global)
+  PhiFac = FTB(State == "DryTotalEnergy")
+  @views @. U[:,:,:,5] += FTB(0.5) * (U[:,:,:,2]^2 + U[:,:,:,3]^2 + U[:,:,:,4]^2) / U[:,:,:,1] +
+    PhiFac * U[:,:,:,1] * AuxPhi[:,:,1:DG.NumI,GPAuxPos]
+end
     
 
 
@@ -499,7 +524,7 @@ if ModelType == "Conservative"
     "Rhou",
     "Rhov",
     "Rhow",
-    "RhoTh",
+    State in ("DryInternalEnergy","DryTotalEnergy","DryTotalEnergyNoPhi") ? "RhoE" : "RhoTh",
     "Pres",
 #   "w",
 #   "Th",

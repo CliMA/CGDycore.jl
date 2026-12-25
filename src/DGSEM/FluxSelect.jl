@@ -43,6 +43,13 @@ function SetFluxes!(Model,Discretization,FT,FluxDG,DensityMeanDG,InterfaceFluxDG
     error("ModelType = $ModelType is not available for DG, choose $(join(keys(DefaultFluxes), " or "))")
   end
   FluxDGDef, InterfaceFluxDGDef = DefaultFluxes[ModelType]
+  if InternalEnergyDG(Model)
+    ModelType == "Conservative" || error("State $(Model.State) needs ModelType Conservative")
+    FluxDGDef, InterfaceFluxDGDef = "EnergyEC", "RiemannEnergyES"
+  elseif TotalEnergyDG(Model)
+    ModelType == "Conservative" || error("State $(Model.State) needs ModelType Conservative")
+    FluxDGDef, InterfaceFluxDGDef = "TotalEnergyEC", "RiemannLMARSTotal"
+  end
   FluxDG = FluxDG == "Default" ? FluxDGDef : FluxDG
   InterfaceFluxDG = InterfaceFluxDG == "Default" ? InterfaceFluxDGDef : InterfaceFluxDG
   @info "DG fluxes" ModelType FluxDG InterfaceFluxDG
@@ -53,6 +60,13 @@ function SetFluxes!(Model,Discretization,FT,FluxDG,DensityMeanDG,InterfaceFluxDG
     SetFluxesVectorInvariant!(Model,FT,FluxDG,InterfaceFluxDG,Phys,pAuxPos,GPAuxPos,cS)
   end
 end
+
+# State with the internal energy rho e or the total energy rho E (with the potential energy)
+# at position 5 instead of rho theta
+InternalEnergyDG(Model) = Model.State == "DryInternalEnergy"
+TotalEnergyDG(Model) = Model.State == "DryTotalEnergy" || Model.State == "DryTotalEnergyNoPhi"
+# total energy without the potential energy, rho E = rho e + 1/2 rho |v|^2, gravity as source
+NoPhiDG(Model) = Model.State == "DryTotalEnergyNoPhi"
 
 # Conservative split form (rho, rho v, rho theta)
 function SetFluxesConservative!(Model,FT,FluxDG,DensityMeanDG,InterfaceFluxDG,Param,Phys,pAuxPos,GPAuxPos,cS)
@@ -67,7 +81,19 @@ function SetFluxesConservative!(Model,FT,FluxDG,DensityMeanDG,InterfaceFluxDG,Pa
     error("split-form volume fluxes need the variables (Rho,Rhou,Rhov,Rhow,RhoTh) at positions 1:5")
   end
 
-  if FluxDG == "KennedyGruberGrav"
+  # internal or total energy at position 5: only their own fluxes
+  Energy = InternalEnergyDG(Model)
+  (Energy == (FluxDG == "EnergyEC") && Energy == (InterfaceFluxDG == "RiemannEnergyES")) ||
+    error("State $(Model.State): FluxDG = EnergyEC and InterfaceFluxDG = RiemannEnergyES go only with State DryInternalEnergy")
+  Total = TotalEnergyDG(Model)
+  (Total == (FluxDG == "TotalEnergyEC") && Total == (InterfaceFluxDG == "RiemannLMARSTotal")) ||
+    error("State $(Model.State): FluxDG = TotalEnergyEC and InterfaceFluxDG = RiemannLMARSTotal go only with State DryTotalEnergy")
+
+  if FluxDG == "EnergyEC"
+    FluxAverage = EnergyEC()(Val(pAuxPos),Val(GPAuxPos),FT(Phys.Cvd),FT(Phys.Rd))
+  elseif FluxDG == "TotalEnergyEC"
+    FluxAverage = TotalEnergyEC()(Val(pAuxPos),Val(GPAuxPos),FT(Phys.Cvd),FT(Phys.Rd),Val(NoPhiDG(Model)))
+  elseif FluxDG == "KennedyGruberGrav"
     FluxAverage = KennedyGruberGrav()(Val(pAuxPos),Val(GPAuxPos))
   elseif FluxDG == "KennedyGruberGravDiff"
     InterfaceFluxDG == "RiemannLMARSDiff" ||
@@ -95,6 +121,15 @@ function SetFluxesConservative!(Model,FT,FluxDG,DensityMeanDG,InterfaceFluxDG,Pa
       error("InterfaceFluxDG = RiemannLMARSDiff needs FluxDG = KennedyGruberGravDiff")
     Model.RiemannSolver = RiemannLMARSDiff()(Val(RhoPos),Val(uPos),Val(vPos),Val(wPos),
       Val(RhoThPos),Val(1),FT(cS))
+  elseif InterfaceFluxDG == "RiemannLMARSTotal"
+    Model.RiemannSolver = TwoSided(RiemannLMARSTotal()(Val(RhoPos),Val(uPos),Val(vPos),Val(wPos),
+      Val(RhoThPos),Val(1),FT(cS)))
+  elseif InterfaceFluxDG == "RiemannEnergyES"
+    Model.RiemannSolver = RiemannEnergyES()(Val(RhoPos),Val(uPos),Val(vPos),Val(wPos),
+      Val(RhoThPos),Val(1),FT(cS),FT(Phys.Cvd),FT(Phys.Rd))
+  elseif InterfaceFluxDG == "RiemannES"
+    Model.RiemannSolver = TwoSided(RiemannES()(Val(RhoPos),Val(uPos),Val(vPos),Val(wPos),
+      Val(RhoThPos),Val(1),FT(cS),ESMeans(FluxDG,DensityMeanDG,FT(Phys.Gamma))))
   elseif InterfaceFluxDG == "RiemannExLMARS"
     Model.RiemannSolver = TwoSided(RiemannExLMARS()(Param,Phys,RhoPos,uPos,vPos,wPos,RhoThPos,1))
   elseif InterfaceFluxDG == "RiemannExnerLMARS"
@@ -102,10 +137,36 @@ function SetFluxesConservative!(Model,FT,FluxDG,DensityMeanDG,InterfaceFluxDG,Pa
   elseif InterfaceFluxDG == "RiemannExPLMARS"
     Model.RiemannSolver = TwoSided(RiemannExPLMARS()(Param,Phys,RhoPos,uPos,vPos,wPos,RhoThPos,1))
   else
-    error("InterfaceFluxDG = $InterfaceFluxDG is not available for ModelType Conservative, choose RiemannLMARS, RiemannLMARSDiff, RiemannExLMARS, RiemannExnerLMARS or RiemannExPLMARS")
+    error("InterfaceFluxDG = $InterfaceFluxDG is not available for ModelType Conservative, choose RiemannLMARS, RiemannLMARSDiff, RiemannES, RiemannExLMARS, RiemannExnerLMARS or RiemannExPLMARS")
   end
 
   Model.NonConservativeFlux = BuoyancyFlux()(RhoPos,GPAuxPos)
+end
+
+# Means (rhoHat, thetaHat) of the entropy conservative volume fluxes for RiemannES:
+# f_rho = rhoHat {{v}}, f_rhotheta = f_rho thetaHat
+function ESMeans(FluxDG,DensityMeanDG,Gamma)
+  if FluxDG == "KennedyGruberGrav"
+    @inline MeansKG(RhoL,RhoR,ThL,ThR) =
+      (typeof(RhoL)(0.5) * (RhoL + RhoR), typeof(RhoL)(0.5) * (ThL + ThR))
+    return MeansKG
+  elseif FluxDG == "PotTempEC"
+    Mean = SetDensityMean(DensityMeanDG)
+    @inline function MeansEC(RhoL,RhoR,ThL,ThR)
+      FT = typeof(RhoL)
+      return density_mean(Mean, RhoL, RhoR, Gamma), FT(1) / ln_mean(FT(1) / ThL, FT(1) / ThR)
+    end
+    return MeansEC
+  elseif FluxDG == "PotTempETEC"
+    @inline function MeansETEC(RhoL,RhoR,ThL,ThR)
+      FT = typeof(RhoL)
+      InvTh = ln_mean(FT(1) / ThL, FT(1) / ThR)
+      return stolarsky_mean(RhoL * ThL, RhoR * ThR, Gamma) * InvTh, FT(1) / InvTh
+    end
+    return MeansETEC
+  else
+    error("InterfaceFluxDG = RiemannES needs FluxDG = KennedyGruberGrav, PotTempEC or PotTempETEC")
+  end
 end
 
 # Vector invariant form (rho, v, rho theta), arXiv:2610.05820. The Exner

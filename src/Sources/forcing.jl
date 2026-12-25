@@ -106,7 +106,11 @@ function (::HeldSuarezDryForcing)(Param,RhoPos,uPos,vPos,wPos,ThPos,pPos,::Examp
   return Force
 end
 
-function (::HeldSuarezDryForcing)(Param,RhoPos,uPos,vPos,wPos,ThPos,pPos,::Examples.VelocityC)
+# Energy = 0: rho theta, 1: internal energy rho e = rho cv T (relaxation rho cv dT/dt),
+# 2: total energy rho E (relaxation and the kinetic energy of the Rayleigh friction, no
+# frictional heating as for rho theta)
+function (::HeldSuarezDryForcing)(Param,RhoPos,uPos,vPos,wPos,ThPos,pPos,::Examples.VelocityC;
+  Energy=0,Cv=0.0)
   @inline function Force(F,U,Aux,xS)
     FT = eltype(U)
     p = Aux[pPos]
@@ -141,13 +145,20 @@ function (::HeldSuarezDryForcing)(Param,RhoPos,uPos,vPos,wPos,ThPos,pPos,::Examp
     F[uPos] += FuC
     F[vPos] += FvC
     F[wPos] += FwC
+    if Energy == 2
+      F[ThPos] += (FuC * uC + FvC * vC + FwC * wC) / U[RhoPos]
+    end
     kT = Param.k_a + (Param.k_s - Param.k_a) * height_factor * coslat * coslat * coslat * coslat
     Teq = (Param.T_equator - Param.DeltaT_y * sinlat * sinlat -
       Param.DeltaTh_z * log(Sigma) * coslat * coslat) * SigmaPowKappa
     Teq = max(Param.T_min, Teq)
     T = p / (U[RhoPos] * FT(P.Rd))
     DeltaT =  kT * (T - Teq)
-    F[ThPos]  += - U[ThPos] / T * DeltaT
+    if Energy == 0
+      F[ThPos]  += - U[ThPos] / T * DeltaT
+    else
+      F[ThPos]  += - U[RhoPos] * FT(Cv) * DeltaT
+    end
   end
   return Force
 end

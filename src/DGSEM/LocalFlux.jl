@@ -374,6 +374,135 @@ function (::RiemannLMARSDiff)(::Val{RhoPos},::Val{uPos},::Val{vPos},::Val{wPos},
   return RiemannByLMARSDiff!
 end
 
+# Entropy stable interface flux for the entropy conservative volume fluxes: the interface
+# velocity vM and pressure pM of LMARS (the vertical HDG Jacobian stays valid), the central
+# part with the means (rhoHat, thetaHat) of the volume flux, Means(rhoL,rhoR,thL,thR), and
+# upwinding of theta and v with the mass flux:
+#   f_rho = rhoHat vM, f_rhotheta = f_rho (thetaHat - 1/2 sign(f_rho) [[theta]]),
+#   f_rhov = f_rho ({{v}} - 1/2 sign(f_rho) [[v]]) + pM n,
+# the tracers are upwinded with f_rho (RiemannTracer!). For eta = rho (phi(theta) + sum q^2/2)
+# and f_rhotheta = f_rho thetaHat entropy conservative (thetaHat = {{theta}} for phi = theta^2/2,
+# 1 / {{1/theta}}_log for phi = -log theta) the interface entropy production is
+#   -1/2 |f_rho| ([[theta]] [[phi']] + sum [[q]]^2) <= 0,
+# the pressure terms do not enter (the entropy variable of the momentum is zero).
+Base.@kwdef struct RiemannES <: RiemannSolver end
+
+function (::RiemannES)(::Val{RhoPos},::Val{uPos},::Val{vPos},::Val{wPos},
+  ::Val{ThPos},::Val{pPos},cS,Means) where{RhoPos,uPos,vPos,wPos,ThPos,pPos}
+  @inline function RiemannByES!(F,VLL,VRR,AuxL,AuxR,n1,n2,n3)
+    FT = eltype(F)
+    RhoL = VLL[RhoPos]
+    RhoR = VRR[RhoPos]
+    uL = VLL[uPos] / RhoL
+    vL = VLL[vPos] / RhoL
+    wL = VLL[wPos] / RhoL
+    uR = VRR[uPos] / RhoR
+    vR = VRR[vPos] / RhoR
+    wR = VRR[wPos] / RhoR
+    ThL = VLL[ThPos] / RhoL
+    ThR = VRR[ThPos] / RhoR
+    pLL = AuxL[pPos]
+    pRR = AuxR[pPos]
+    RhoM = FT(0.5) * (RhoL + RhoR)
+    vLL = uL * n1 + vL * n2 + wL * n3
+    vRR = uR * n1 + vR * n2 + wR * n3
+    pM = FT(0.5) * (pLL + pRR) - FT(0.5) * cS * RhoM * (vRR - vLL)
+    vM = FT(0.5) * (vRR + vLL) - FT(1.0) /(FT(2.0) * cS) * (pRR - pLL) / RhoM
+    RhoHat, ThHat = Means(RhoL, RhoR, ThL, ThR)
+    fRho = RhoHat * vM
+    hs = ifelse(fRho > FT(0), FT(0.5), FT(-0.5))
+    F[RhoPos] = fRho
+    F[uPos] = fRho * (FT(0.5) * (uL + uR) - hs * (uR - uL)) + n1 * pM
+    F[vPos] = fRho * (FT(0.5) * (vL + vR) - hs * (vR - vL)) + n2 * pM
+    F[wPos] = fRho * (FT(0.5) * (wL + wR) - hs * (wR - wL)) + n3 * pM
+    F[ThPos] = fRho * (ThHat - hs * (ThR - ThL))
+  end
+  return RiemannByES!
+end
+
+# LMARS for the total energy rho E (TotalEnergyEC, TrixiAtmo lmars_flux): the upwind state
+# transported with vM, the energy flux with the upwind pressure, f_rhoE = vM (rho E + p)_up
+Base.@kwdef struct RiemannLMARSTotal <: RiemannSolver end
+
+function (::RiemannLMARSTotal)(::Val{RhoPos},::Val{uPos},::Val{vPos},::Val{wPos},
+  ::Val{EPos},::Val{pPos},cS) where{RhoPos,uPos,vPos,wPos,EPos,pPos}
+  @inline function RiemannByLMARSTotal!(F,VLL,VRR,AuxL,AuxR,n1,n2,n3)
+    FT = eltype(F)
+    pLL = AuxL[pPos]
+    pRR = AuxR[pPos]
+    RhoM = FT(0.5) * (VLL[RhoPos] + VRR[RhoPos])
+    vLL = (VLL[uPos] * n1 + VLL[vPos] * n2 + VLL[wPos] * n3) / VLL[RhoPos]
+    vRR = (VRR[uPos] * n1 + VRR[vPos] * n2 + VRR[wPos] * n3) / VRR[RhoPos]
+    pM = FT(0.5) * (pLL + pRR) - FT(0.5) * cS * RhoM * (vRR - vLL)
+    vM = FT(0.5) * (vRR + vLL) - FT(1.0) /(FT(2.0) * cS) * (pRR - pLL) / RhoM
+    up = vM > FT(0)
+    F[RhoPos] = vM * ifelse(up, VLL[RhoPos], VRR[RhoPos])
+    F[uPos] = vM * ifelse(up, VLL[uPos], VRR[uPos]) + n1 * pM
+    F[vPos] = vM * ifelse(up, VLL[vPos], VRR[vPos]) + n2 * pM
+    F[wPos] = vM * ifelse(up, VLL[wPos], VRR[wPos]) + n3 * pM
+    F[EPos] = vM * ifelse(up, VLL[EPos] + pLL, VRR[EPos] + pRR)
+  end
+  return RiemannByLMARSTotal!
+end
+
+# Interface flux for the internal energy rho e = rho cv T (EnergyEC), two-sided: vM and pM of
+# LMARS, f_rho = {{rho}}_log vM, v and e
+# upwinded with f_rho. The pressure work with the interface velocity vM and the kinetic
+# energy taken out by the upwinding go into the internal energy of both sides,
+#   FL_e = Fc + pM (vM - v_nL) + p_L v_nL - dK/2, FR_e = Fc + pM (vM - v_nR) + p_R v_nR + dK/2,
+#   Fc = f_rho (e^ - 1/2 sign(f_rho) [[e]]), dK = 1/2 |f_rho| |[[v]]|^2, e^ = cv / {{1/T}}_log.
+# The own flux of the volume flux EnergyEC is the enthalpy flux (rho e + p) v_n, hence the
+# p_own v_own (FL_e = FR_e = (rho e + p) v_n for equal states). Relative to the own fluxes
+# FR_e - FL_e = -pM [[v_n]] + dK, the total energy flux is the same on both sides
+# (conservative); the pressure work with vM matches the enthalpy flux h^ rhow* of the
+# linearization in JacHDG.
+Base.@kwdef struct RiemannEnergyES <: RiemannSolver end
+
+function (::RiemannEnergyES)(::Val{RhoPos},::Val{uPos},::Val{vPos},::Val{wPos},
+  ::Val{EPos},::Val{pPos},cS,Cv,Rd) where{RhoPos,uPos,vPos,wPos,EPos,pPos}
+  @inline function RiemannByEnergyES!(FL,FR,VLL,VRR,AuxL,AuxR,n1,n2,n3)
+    FT = eltype(FL)
+    RhoL = VLL[RhoPos]
+    RhoR = VRR[RhoPos]
+    uL = VLL[uPos] / RhoL
+    vL = VLL[vPos] / RhoL
+    wL = VLL[wPos] / RhoL
+    uR = VRR[uPos] / RhoR
+    vR = VRR[vPos] / RhoR
+    wR = VRR[wPos] / RhoR
+    eL = VLL[EPos] / RhoL
+    eR = VRR[EPos] / RhoR
+    invTL = Cv / eL
+    invTR = Cv / eR
+    RhoM = FT(0.5) * (RhoL + RhoR)
+    vLL = uL * n1 + vL * n2 + wL * n3
+    vRR = uR * n1 + vR * n2 + wR * n3
+    pM = FT(0.5) * (AuxL[pPos] + AuxR[pPos]) - FT(0.5) * cS * RhoM * (vRR - vLL)
+    vM = FT(0.5) * (vRR + vLL) - FT(1.0) /(FT(2.0) * cS) * (AuxR[pPos] - AuxL[pPos]) / RhoM
+    fRho = ln_mean(RhoL, RhoR) * vM
+    hs = ifelse(fRho > FT(0), FT(0.5), FT(-0.5))
+    du = uR - uL
+    dv = vR - vL
+    dw = wR - wL
+    fu = fRho * (FT(0.5) * (uL + uR) - hs * du) + n1 * pM
+    fv = fRho * (FT(0.5) * (vL + vR) - hs * dv) + n2 * pM
+    fw = fRho * (FT(0.5) * (wL + wR) - hs * dw) + n3 * pM
+    Fc = fRho * (Cv / ln_mean(invTL, invTR) - hs * (eR - eL))
+    dK = FT(0.5) * hs * fRho * (du * du + dv * dv + dw * dw)
+    FL[RhoPos] = fRho
+    FL[uPos] = fu
+    FL[vPos] = fv
+    FL[wPos] = fw
+    FL[EPos] = Fc + pM * (vM - vLL) + AuxL[pPos] * vLL - dK
+    FR[RhoPos] = fRho
+    FR[uPos] = fu
+    FR[vPos] = fv
+    FR[wPos] = fw
+    FR[EPos] = Fc + pM * (vM - vRR) + AuxR[pPos] * vRR + dK
+  end
+  return RiemannByEnergyES!
+end
+
 function (::ArtianoEnergyStable)(Param,Phys,RhoPos,uPos,vPos,wPos,ThPos,pPos)
   @inline function RiemannByLMARSNonLin!(FL,FR,VLL,VRR,AuxL,AuxR,n1,n2,n3)
     FT = eltype(FL)

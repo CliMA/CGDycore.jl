@@ -219,3 +219,82 @@ function (::PotTempETEC)(::Val{pPos}, ::Val{GPPos}, Gamma) where {pPos, GPPos}
   end
   return FluxNonLinAver
 end
+
+# Internal energy rho e = rho cv T (State DryInternalEnergy, VL[5] = e) in the form
+# d(rho e)/dt + div((rho e + p) v) - v . grad p = 0 of Artiano and Ranocha (2026),
+# arXiv:2603.18978 (TrixiAtmo flux_conservative_etec, flux_nonconservative_etec): the
+# conservative part and half of the nonconservative part -{{v}} [[p]] per two-point flux,
+#   f_rho = {{rho}}_log {{v}}, f_rhov = f_rho {{v}} + {{p}} m + 1/2 {{rho}}_log [[phi]] m,
+#   f_rhoe = f_rho cv / {{1/T}}_log + {{p}} {{v}} . m - 1/2 {{v}} . m [[p]],
+# the antisymmetric part -1/2 {{v}} . m [[p]] gives p_i (D v)_i. Entropy and total energy
+# conservative, kinetic energy preserving.
+Base.@kwdef struct EnergyEC <: AverageFlux end
+
+function (::EnergyEC)(::Val{pPos}, ::Val{GPPos}, Cv, Rd) where {pPos, GPPos}
+  @inline function EnergyECParts(VL, VR, AuxL, AuxR, mL, mR)
+    FT = eltype(VL)
+    qHat, uAv, vAv, wAv, m1, m2, m3 = contravariant_velocity(VL, VR, mL, mR)
+    RhoLn = ln_mean(VL[1], VR[1])
+    pAv = FT(0.5) * (AuxL[pPos] + AuxR[pPos])
+    pA = FT(0.5) * RhoLn * (AuxR[GPPos] - AuxL[GPPos])
+    fRho = RhoLn * qHat
+    fRhoE = fRho * Cv / ln_mean(Cv / VL[5], Cv / VR[5]) + pAv * qHat
+    eA = -FT(0.5) * qHat * (AuxR[pPos] - AuxL[pPos])
+    return fRho, fRhoE, pAv, pA, eA, uAv, vAv, wAv, m1, m2, m3
+  end
+  @inline function FluxNonLinAver(VL, VR, AuxL, AuxR, mL, mR)
+    fRho, fRhoE, pAv, pA, eA, uAv, vAv, wAv, m1, m2, m3 = EnergyECParts(VL, VR, AuxL, AuxR, mL, mR)
+    return flux_vector(fRho, fRhoE + eA, pAv + pA, uAv, vAv, wAv, m1, m2, m3)
+  end
+  @inline function FluxNonLinAver(VL, VR, AuxL, AuxR, mL, mR, ::SymAnti)
+    FT = eltype(VL)
+    fRho, fRhoE, pAv, pA, eA, uAv, vAv, wAv, m1, m2, m3 = EnergyECParts(VL, VR, AuxL, AuxR, mL, mR)
+    return flux_vector(fRho, fRhoE, pAv, uAv, vAv, wAv, m1, m2, m3),
+      SVector(FT(0), m1 * pA, m2 * pA, m3 * pA, eA)
+  end
+  return FluxNonLinAver
+end
+
+# Total energy rho E = rho e + 1/2 rho |v|^2 + rho phi (State DryTotalEnergy, VL[5] = E), gravity
+# only in the momentum: entropy conservative and kinetic energy preserving flux of Ranocha (2018)
+# with the potential energy transported with the mass flux, and the gravity term
+# 1/2 {{rho}}_log [[phi]] (TrixiAtmo flux_ranocha, flux_nonconservative_isothermal),
+#   f_rho = {{rho}}_log {{v}}, f_rhov = f_rho {{v}} + {{p}} m + 1/2 {{rho}}_log [[phi]] m,
+#   f_rhoE = f_rho (1/2 v_L . v_R + cv / {{1/T}}_log + {{phi}}) + 1/2 (p_L v_R + p_R v_L) . m.
+Base.@kwdef struct TotalEnergyEC <: AverageFlux end
+
+# NOPHI: rho E without rho phi, the flux without f_rho {{phi}} and the gravity source
+# -rho v . grad phi in the split form 1/2 {{rho v_n}} [[phi]] (antisymmetric part)
+function (::TotalEnergyEC)(::Val{pPos}, ::Val{GPPos}, Cv, Rd, ::Val{NOPHI}=Val(false)) where {pPos, GPPos, NOPHI}
+  @inline function TotalEnergyECParts(VL, VR, AuxL, AuxR, mL, mR)
+    FT = eltype(VL)
+    qHat, uAv, vAv, wAv, m1, m2, m3 = contravariant_velocity(VL, VR, mL, mR)
+    RhoLn = ln_mean(VL[1], VR[1])
+    pL = AuxL[pPos]
+    pR = AuxR[pPos]
+    pA = FT(0.5) * RhoLn * (AuxR[GPPos] - AuxL[GPPos])
+    fRho = RhoLn * qHat
+    vnL = m1 * VL[2] + m2 * VL[3] + m3 * VL[4]
+    vnR = m1 * VR[2] + m2 * VR[3] + m3 * VR[4]
+    vv = FT(0.5) * (VL[2] * VR[2] + VL[3] * VR[3] + VL[4] * VR[4])
+    eHat = Cv / ln_mean(Rd * VL[1] / pL, Rd * VR[1] / pR)
+    if NOPHI
+      fRhoE = fRho * (vv + eHat) + FT(0.5) * (pL * vnR + pR * vnL)
+      eA = FT(0.25) * (VL[1] * vnL + VR[1] * vnR) * (AuxR[GPPos] - AuxL[GPPos])
+    else
+      fRhoE = fRho * (vv + eHat + FT(0.5) * (AuxL[GPPos] + AuxR[GPPos])) + FT(0.5) * (pL * vnR + pR * vnL)
+      eA = zero(FT)
+    end
+    return fRho, fRhoE, FT(0.5) * (pL + pR), pA, eA, uAv, vAv, wAv, m1, m2, m3
+  end
+  @inline function FluxNonLinAver(VL, VR, AuxL, AuxR, mL, mR)
+    fRho, fRhoE, pAv, pA, eA, uAv, vAv, wAv, m1, m2, m3 = TotalEnergyECParts(VL, VR, AuxL, AuxR, mL, mR)
+    return flux_vector(fRho, fRhoE + eA, pAv + pA, uAv, vAv, wAv, m1, m2, m3)
+  end
+  @inline function FluxNonLinAver(VL, VR, AuxL, AuxR, mL, mR, ::SymAnti)
+    fRho, fRhoE, pAv, pA, eA, uAv, vAv, wAv, m1, m2, m3 = TotalEnergyECParts(VL, VR, AuxL, AuxR, mL, mR)
+    return flux_vector(fRho, fRhoE, pAv, uAv, vAv, wAv, m1, m2, m3),
+      SVector(zero(fRho), m1 * pA, m2 * pA, m3 * pA, eA)
+  end
+  return FluxNonLinAver
+end

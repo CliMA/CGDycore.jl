@@ -28,6 +28,20 @@ using LinearAlgebra
 #     cp theta grad(Pi), split form in delta theta (see build_GP)
 #   Cs  : sound speed in the interface dissipation, constant cS | local sqrt(gamma p / rho),
 #         face value 1/2 (c_L + c_R) as in the interface flux
+# Internal and total energy (States DryInternalEnergy, DryTotalEnergy): the pressure part of
+# the energy flux is p_i (D w)_i (+ w_i (D p)_i for the total energy) in the volume fluxes, the
+# element operator of the energy row is T_kj = DW_kj (Th_j + PN_k RI_j) - delta_kj Gp_k with
+# PN = p, RI = 1 / rho, Th = e (internal) or e + K (total, X = rho E - phi rho), Gp in Pi;
+# PN = RI = Gp = 0 for rho theta (Pi is the Exner pressure only for VI)
+# Total energy with JacTE = "Theta" (TT, as the HEVI of TrixiAtmo): the rho theta Jacobian at
+# rho theta = p0 / Rd (p / p0)^(1/gamma) of the state, with the change of variables
+#   in:  b_rhotheta = rho theta / (gamma p) dp, dp = Rd/cv (|v|^2/2 b_rho - v . b_rhov + b_rhoE - phi Phi b_rho)
+#   out: x_rhoE = gamma p / ((gamma - 1) rho theta) x_rhotheta - |v|^2/2 x_rho + v . x_rhov + phi Phi x_rho
+# TrA = rho theta / (gamma p), TrV = v (3 components)
+# Total energy with JacTE = "ExactH" (TH, default): the horizontal momentum increment
+# x_h = b_h of the HEVI step in the pressure, dp/d(rho v_h) = -(gamma - 1) v_h, by the shift
+#   in:  b_X -= v_h . b_rhov,  out: x_rhoE += v_h . x_rhov
+# TrV = v_h = v - n (n . v) (see Documentation/TotalEnergyJacobian.md)
 ################################################################################
 
 mutable struct JacHDG{FT<:AbstractFloat,
@@ -44,6 +58,7 @@ mutable struct JacHDG{FT<:AbstractFloat,
   FacGrav::FT
   cS::FT
   wB::FT                 # first 1D quadrature weight (w[1])
+  RdCv::FT               # TT: Rd / cv
 
   DWS::SM                # DG.V.DWZ  as static matrix (passed by value to kernels)
   DWSS::SM               # DG.V.DWZM as static matrix
@@ -55,7 +70,15 @@ mutable struct JacHDG{FT<:AbstractFloat,
   Ps::AT3
   Pi::AT3                # Exner pressure (vector invariant form)
   Cs::AT3                # node sound speed (vector invariant form)
+  PN::AT3                # energy: node pressure
+  RI::AT3                # energy: 1 / rho
   VI::Bool
+  TE::Bool               # total energy: the energy row is solved for X = rho E - phi rho
+  NP::Bool               # total energy without the potential energy: X = rho E
+  TT::Bool               # total energy solved with the rho theta Jacobian (JacTE = "Theta")
+  TH::Bool               # total energy, JacTE = "ExactH": horizontal momentum increment in the pressure
+  TrA::AT3               # TT: rho theta / (gamma p)
+  TrV::AT4               # TT: velocity v, TH: horizontal velocity v_h (3 components)
   FacLoc::AT3            # fac * Surf / J
   InvSurf::AT3           # 1 / Surf
   Q::AT4                 # tracers: q_i Rm, coefficient of the vertical flux of rho q_i
@@ -90,9 +113,14 @@ function JacHDG(backend, FT, M, nz, DG, NumTr = 0)
   Ps       = KernelAbstractions.ones(backend, FT, M, nz, NumI)
   Pi       = KernelAbstractions.zeros(backend, FT, M, nz, NumI)
   Cs       = KernelAbstractions.zeros(backend, FT, M, nz, NumI)
+  PN       = KernelAbstractions.zeros(backend, FT, M, nz, NumI)
+  RI       = KernelAbstractions.zeros(backend, FT, M, nz, NumI)
   FacLoc   = KernelAbstractions.zeros(backend, FT, M, nz, NumI)
   InvSurf  = KernelAbstractions.zeros(backend, FT, M, nz, NumI)
   Q        = KernelAbstractions.zeros(backend, FT, M, nz, NumI, NumTr)
+  # allocated by Jac! for JacTE = "Theta"
+  TrA      = KernelAbstractions.zeros(backend, FT, 0, 0, 0)
+  TrV      = KernelAbstractions.zeros(backend, FT, 0, 0, 0, 0)
 
   SchurBand = KernelAbstractions.zeros(backend, FT, NumI, 3, nz-1)
   Blk       = KernelAbstractions.zeros(backend, FT, NumI, 4, nz)
@@ -111,6 +139,7 @@ function JacHDG(backend, FT, M, nz, DG, NumTr = 0)
     FacGrav,
     cS,
     wB,
+    zero(FT),
     DWS,
     DWSS,
     Geo,
@@ -120,7 +149,15 @@ function JacHDG(backend, FT, M, nz, DG, NumTr = 0)
     Ps,
     Pi,
     Cs,
+    PN,
+    RI,
     false,
+    false,
+    false,
+    false,
+    false,
+    TrA,
+    TrV,
     FacLoc,
     InvSurf,
     Q,
@@ -192,7 +229,8 @@ end
 # Jac! : build and factor the local matrices, per-element Schur contributions
 ################################################################################
 @kernel inbounds = true function FillJacHDGKernel!(
-    @Const(Th), @Const(dpdRhoTh), @Const(Rm), @Const(Ps), @Const(Pi), @Const(Cs), FacLoc, InvSurf, SA_gpu, Blk,
+    @Const(Th), @Const(dpdRhoTh), @Const(Rm), @Const(Ps), @Const(Pi), @Const(Cs), @Const(PN), @Const(RI),
+    FacLoc, InvSurf, SA_gpu, Blk,
     @Const(Geo), @Const(J), @Const(Surf),
     DWS, DWSS, wB, fac, cS, ::Val{M}, ::Val{VI}
 ) where {M, VI}
@@ -231,14 +269,22 @@ end
 
     # Gravity and pressure matrices (not stored)
     GM, PrM = build_GP(Geo, Pi, Rm, Ps, Th, dpdRhoTh, DWS, DWSS, iz, ID, Val(M), Val(VI))
+    GpL = MVector{M, FT}(undef)
+    PNL = MVector{M, FT}(undef)
+    RIL = MVector{M, FT}(undef)
+    @unroll for i = 1:M
+      GpL[i] = VI ? zero(FT) : Pi[i, iz, ID]
+      PNL[i] = PN[i, iz, ID]
+      RIL[i] = RI[i, iz, ID]
+    end
 
     # Local matrix SA (in registers)
     SA_loc = MMatrix{M, M, FT, M*M}(undef)
     @unroll for i = 1:M
       @unroll for j = 1:M
-        val = zero(FT)
+        val = PrM[i,j] * GpL[j]
         @unroll for k = 1:M
-          val = muladd(-(PrM[i,k] * ThL[j] + GM[i,k] * RmL[j]), DWS[k,j], val)
+          val = muladd(-(PrM[i,k] * (ThL[j] + PNL[k] * RIL[j]) + GM[i,k] * RmL[j]), DWS[k,j], val)
         end
         SA_loc[i,j] = val * facL[i]
       end
@@ -253,17 +299,20 @@ end
     SA_gpu[iz, ID] = SA_loc
 
     # Neighbouring coefficients (only used when the neighbour exists)
-    Thm = has_below ? Th[M, iz-1, ID] : ThL[1]
-    Thp = has_above ? Th[1, iz+1, ID] : ThL[M]
+    # face coefficient of the energy flux: Th + p / rho
+    Th1 = ThL[1] + PNL[1] * RIL[1]
+    ThM = ThL[M] + PNL[M] * RIL[M]
+    Thm = has_below ? Th[M, iz-1, ID] + PN[M, iz-1, ID] * RI[M, iz-1, ID] : Th1
+    Thp = has_above ? Th[1, iz+1, ID] + PN[1, iz+1, ID] * RI[1, iz+1, ID] : ThM
     Rmm = has_below ? Rm[M, iz-1, ID] : RmL[1]
     Rmp = has_above ? Rm[1, iz+1, ID] : RmL[M]
 
     # Trace couplings: lower face (node 1) and upper face (node M)
     B1_1 = -FT(0.5) * (RmL[1] + Rmm) * invwB
-    B2_1 = -FT(0.5) * (ThL[1] + Thm) * invwB
+    B2_1 = -FT(0.5) * (Th1 + Thm) * invwB
     B3_1 = -invwB * c1
     B1_2 =  FT(0.5) * (RmL[M] + Rmp) * invwB
-    B2_2 =  FT(0.5) * (ThL[M] + Thp) * invwB
+    B2_2 =  FT(0.5) * (ThM + Thp) * invwB
     B3_2 = -invwB * cM
     C2_1 =  Ps[1, iz, ID] * dpL[1]
     C2_2 = -Ps[M, iz, ID] * dpL[M]
@@ -282,13 +331,13 @@ end
     rb[M] += B3_2
     ldivInv2!(SA_loc, ra, rb, Val(M))
 
-    r2_1a = B2_1
-    r2_Ma = zero(FT)
-    r2_1b = zero(FT)
-    r2_Mb = B2_2
+    r2_1a = B2_1 + GpL[1] * ra[1]
+    r2_Ma = GpL[M] * ra[M]
+    r2_1b = GpL[1] * rb[1]
+    r2_Mb = B2_2 + GpL[M] * rb[M]
     @unroll for k = 1:M
-      s1 = DWS[1,k] * ThL[k]
-      sM = DWS[M,k] * ThL[k]
+      s1 = DWS[1,k] * (ThL[k] + PNL[1] * RIL[k])
+      sM = DWS[M,k] * (ThL[k] + PNL[M] * RIL[k])
       r2_1a -= s1 * ra[k]
       r2_Ma -= sM * ra[k]
       r2_1b -= s1 * rb[k]
@@ -338,7 +387,7 @@ function FillJacHDG!(Jac::JacHDG,DG,Metric,fac,Phys)
   Jac.cS = Phys.cS
 
   KFillJacHDGKernel! = FillJacHDGKernel!(backend)
-  KFillJacHDGKernel!(Jac.Th, Jac.dpdRhoTh, Jac.Rm, Jac.Ps, Jac.Pi, Jac.Cs, Jac.FacLoc, Jac.InvSurf, Jac.SA, Jac.Blk,
+  KFillJacHDGKernel!(Jac.Th, Jac.dpdRhoTh, Jac.Rm, Jac.Ps, Jac.Pi, Jac.Cs, Jac.PN, Jac.RI, Jac.FacLoc, Jac.InvSurf, Jac.SA, Jac.Blk,
     Jac.Geo, Metric.J, Metric.VolSurfVV,
     Jac.DWS, Jac.DWSS, Jac.wB, Jac.fac, Jac.cS, Val(M), Val(Jac.VI);
     ndrange=(nz, ND))
@@ -374,9 +423,10 @@ function SolveHDG!(Jac::JacHDG, bout, b, Metric)
   # forward, face solve and backward in one kernel, a workgroup holds NC complete columns
   NC = max(div(128, nz), 1)
   KldivVerticalKernel! = ldivHDGVerticalKernel!(backend, (nz, NC))
-  KldivVerticalKernel!(Jac.Geo, Jac.Th, Jac.dpdRhoTh, Jac.Rm, Jac.Ps, Jac.Pi, Jac.Cs, Jac.FacLoc, Jac.InvSurf, Jac.SA,
-    Jac.SchurBand, Jac.Q, b, bout, Metric.J, Metric.NVV, Jac.DWS, Jac.DWSS, Jac.wB, fac, cS, Val(M), Val(Jac.VI),
-    Val(size(Jac.Q,4));
+  KldivVerticalKernel!(Jac.Geo, Jac.Th, Jac.dpdRhoTh, Jac.Rm, Jac.Ps, Jac.Pi, Jac.Cs, Jac.PN, Jac.RI, Jac.FacLoc, Jac.InvSurf, Jac.SA,
+    Jac.SchurBand, Jac.Q, Jac.TrA, Jac.TrV, b, bout, Metric.J, Metric.NVV, Jac.DWS, Jac.DWSS, Jac.wB, fac, cS,
+    Jac.RdCv, Jac.NP ? zero(fac) : one(fac), Val(M), Val(Jac.VI),
+    Val(size(Jac.Q,4)), Val(Jac.TE && !Jac.NP), Val(Jac.TT), Val(Jac.TH);
     ndrange=(nz, ND))
 end
 
@@ -388,9 +438,11 @@ end
 # thread reads its own nodes before writing them, so they are not marked @Const.
 @kernel inbounds = true function ldivHDGVerticalKernel!(
     @Const(Geo), @Const(Th), @Const(dpdRhoTh), @Const(Rm), @Const(Ps), @Const(Pi), @Const(Cs),
-    @Const(FacLoc), @Const(InvSurf), @Const(SA_gpu), @Const(SchurBand), @Const(Q),
-    b, bout, @Const(J), @Const(NV), DWS, DWSS, wB, fac, cS, ::Val{M}, ::Val{VI}, ::Val{NTR}
-) where {M, VI, NTR}
+    @Const(PN), @Const(RI),
+    @Const(FacLoc), @Const(InvSurf), @Const(SA_gpu), @Const(SchurBand), @Const(Q), @Const(TrA), @Const(TrV),
+    b, bout, @Const(J), @Const(NV), DWS, DWSS, wB, fac, cS, RdCv, PhiFac,
+    ::Val{M}, ::Val{VI}, ::Val{NTR}, ::Val{TE}, ::Val{TT}, ::Val{TH}
+) where {M, VI, NTR, TE, TT, TH}
 
   iz, iC = @index(Local, NTuple)
   _, ID = @index(Global, NTuple)
@@ -407,6 +459,8 @@ end
   b3  = @private eltype(Th) (M,)
   ThL = @private eltype(Th) (M,)
   dpL = @private eltype(Th) (M,)
+  PNL = @private eltype(Th) (M,)
+  RIL = @private eltype(Th) (M,)
   GMP = @private eltype(Th) (M, M)
   PrP = @private eltype(Th) (M, M)
 
@@ -420,8 +474,25 @@ end
       Ji = J[i, iz, ID]
       ThL[i] = Th[i, iz, ID]
       dpL[i] = dpdRhoTh[i, iz, ID]
+      PNL[i] = PN[i, iz, ID]
+      RIL[i] = RI[i, iz, ID]
       r1[i] = b[i, iz, ID, RhoPos] * Ji
-      r2[i] = b[i, iz, ID, ThPos] * Ji
+      # total energy: right hand side of X = rho E - phi rho, or of rho theta (TT)
+      if TT
+        v1 = TrV[i, iz, ID, 1]; v2 = TrV[i, iz, ID, 2]; v3 = TrV[i, iz, ID, 3]
+        bRho = b[i, iz, ID, RhoPos]
+        dp = RdCv * (FT(0.5) * (v1 * v1 + v2 * v2 + v3 * v3) * bRho -
+          (v1 * b[i, iz, ID, uPos] + v2 * b[i, iz, ID, vPos] + v3 * b[i, iz, ID, wPos]) +
+          b[i, iz, ID, ThPos] - PhiFac * Geo[i, iz, ID] * bRho)
+        r2[i] = TrA[i, iz, ID] * dp * Ji
+      else
+        r2[i] = (TE ? b[i, iz, ID, ThPos] - Geo[i, iz, ID] * b[i, iz, ID, RhoPos] : b[i, iz, ID, ThPos]) * Ji
+        if TH
+          # X~ = X - v_h . rho v_h: the pressure sees the explicit horizontal increment
+          r2[i] -= (TrV[i, iz, ID, 1] * b[i, iz, ID, uPos] + TrV[i, iz, ID, 2] * b[i, iz, ID, vPos] +
+            TrV[i, iz, ID, 3] * b[i, iz, ID, wPos]) * Ji
+        end
+      end
       b3[i] = NV[1,i,iz,ID] * b[i, iz, ID, uPos] +
               NV[2,i,iz,ID] * b[i, iz, ID, vPos] +
               NV[3,i,iz,ID] * b[i, iz, ID, wPos]
@@ -449,9 +520,13 @@ end
 
     r21 = r2[1]
     r2M = r2[M]
+    if !VI
+      r21 += Pi[1, iz, ID] * r3[1]
+      r2M += Pi[M, iz, ID] * r3[M]
+    end
     @unroll for j = 1:M
-      r21 -= DWS[1, j] * ThL[j] * r3[j]
-      r2M -= DWS[M, j] * ThL[j] * r3[j]
+      r21 -= DWS[1, j] * (ThL[j] + PNL[1] * RIL[j]) * r3[j]
+      r2M -= DWS[M, j] * (ThL[j] + PNL[M] * RIL[j]) * r3[j]
     end
     r21 *= FacLoc[1, iz, ID]
     r2M *= FacLoc[M, iz, ID]
@@ -502,9 +577,9 @@ end
     # Face (trace) corrections
     c1, cM = FaceSoundSpeed(Cs, cS, iz, ID, nz, Val(M), Val(VI))
     if iz < nz
-      Thp  = Th[1, iz+1, ID]
+      Thp  = Th[1, iz+1, ID] + PN[1, iz+1, ID] * RI[1, iz+1, ID]
       B1_2 = FT(0.5) * (Rm[M, iz, ID] + Rm[1, iz+1, ID]) * invwB
-      B2_2 = FT(0.5) * (ThL[M] + Thp) * invwB
+      B2_2 = FT(0.5) * (ThL[M] + PNL[M] * RIL[M] + Thp) * invwB
       B3_2 = -invwB * cM
       rs_val = rsLoc[iz, iC]
       r1[M] -= B1_2 * rs_val
@@ -512,9 +587,9 @@ end
       r3[M] -= B3_2 * rs_val
     end
     if iz > 1
-      Thm  = Th[M, iz-1, ID]
+      Thm  = Th[M, iz-1, ID] + PN[M, iz-1, ID] * RI[M, iz-1, ID]
       B1_1 = -FT(0.5) * (Rm[1, iz, ID] + Rm[M, iz-1, ID]) * invwB
-      B2_1 = -FT(0.5) * (ThL[1] + Thm) * invwB
+      B2_1 = -FT(0.5) * (ThL[1] + PNL[1] * RIL[1] + Thm) * invwB
       B3_1 = -invwB * c1
       rs_val = rsLoc[iz-1, iC]
       r1[1] -= B1_1 * rs_val
@@ -536,10 +611,10 @@ end
 
     @unroll for i = 1:M
       s1 = r1[i]
-      s2 = r2[i]
+      s2 = VI ? r2[i] : muladd(Pi[i, iz, ID], r3[i], r2[i])
       @unroll for j = 1:M
         s1 -= DWS[i, j] * (Rm[j, iz, ID] * r3[j])
-        s2 -= DWS[i, j] * ThL[j] * r3[j]
+        s2 -= DWS[i, j] * (ThL[j] + PNL[i] * RIL[j]) * r3[j]
       end
       fl = FacLoc[i, iz, ID]
       r1[i] = s1 * fl
@@ -549,11 +624,25 @@ end
     @unroll for i = 1:M
       isf = InvSurf[i, iz, ID]
       bb  = r3[i] * isf - fac * b3[i]
-      bout[i, iz, ID, RhoPos] = r1[i] * isf
-      bout[i, iz, ID, ThPos]  = r2[i] * isf
-      bout[i, iz, ID, uPos]   = fac * b[i, iz, ID, uPos] + NV[1,i,iz,ID] * bb
-      bout[i, iz, ID, vPos]   = fac * b[i, iz, ID, vPos] + NV[2,i,iz,ID] * bb
-      bout[i, iz, ID, wPos]   = fac * b[i, iz, ID, wPos] + NV[3,i,iz,ID] * bb
+      xRho = r1[i] * isf
+      xu = fac * b[i, iz, ID, uPos] + NV[1,i,iz,ID] * bb
+      xv = fac * b[i, iz, ID, vPos] + NV[2,i,iz,ID] * bb
+      xw = fac * b[i, iz, ID, wPos] + NV[3,i,iz,ID] * bb
+      if TT
+        v1 = TrV[i, iz, ID, 1]; v2 = TrV[i, iz, ID, 2]; v3 = TrV[i, iz, ID, 3]
+        bout[i, iz, ID, ThPos] = r2[i] * isf / (TrA[i, iz, ID] * RdCv) -
+          (FT(0.5) * (v1 * v1 + v2 * v2 + v3 * v3) - PhiFac * Geo[i, iz, ID]) * xRho +
+          v1 * xu + v2 * xv + v3 * xw
+      else
+        bout[i, iz, ID, ThPos] = TE ? muladd(Geo[i, iz, ID], r1[i], r2[i]) * isf : r2[i] * isf
+        if TH
+          bout[i, iz, ID, ThPos] += TrV[i, iz, ID, 1] * xu + TrV[i, iz, ID, 2] * xv + TrV[i, iz, ID, 3] * xw
+        end
+      end
+      bout[i, iz, ID, RhoPos] = xRho
+      bout[i, iz, ID, uPos]   = xu
+      bout[i, iz, ID, vPos]   = xv
+      bout[i, iz, ID, wPos]   = xw
     end
 
     # tracers rho q_i as rho theta with the coefficient Q = q_i Rm instead of theta: face
@@ -586,6 +675,17 @@ function Jac!(U,fac,DG,Metric,Phys,Cache,JCache::JacHDG,Global)
   if Global.Model.ModelType == "VectorInvariant"
     JCache.VI = true
     FillCoeffVI!(JCache.Th,JCache.dpdRhoTh,JCache.Rm,JCache.Ps,JCache.Pi,JCache.Cs,U,Phys,Global.Model)
+  elseif TotalEnergyDG(Global.Model) && Global.Model.JacTE == "Theta"
+    JCache.TT = true
+    JCache.NP = NoPhiDG(Global.Model)
+    FillThetaFromEnergy!(JCache,U,Phys)
+  elseif InternalEnergyDG(Global.Model) || TotalEnergyDG(Global.Model)
+    Global.Model.JacTE in ("Exact", "ExactH") || error("JacTE = $(Global.Model.JacTE), choose Exact, ExactH or Theta")
+    JCache.TE = TotalEnergyDG(Global.Model)
+    JCache.TH = JCache.TE && Global.Model.JacTE == "ExactH"
+    JCache.NP = NoPhiDG(Global.Model)
+    FillEnergyCoeff!(JCache,U,Phys)
+    JCache.TH && FillHorizontalVelocity!(JCache,U,Metric)
   else
     FillThetaAlpha!(JCache.Th,JCache.dpdRhoTh,U,Phys)
   end
@@ -601,4 +701,127 @@ end
 # k = J^{-1} v : the copy k = v is fused into the kernels (v is read, k is written)
 function Solve!(k,v,Jac::JacHDG,fac,DG::FiniteElements.DGElement,Metric,Global)
   SolveHDG!(Jac, k, v, Metric)
+end
+
+# Coefficients of the energy row (internal or total energy) per element column: PN = p,
+# RI = 1 / rho, dpdRhoTh = Rd / cv and
+#   internal energy: Th = e, Gp = 0 (pressure work p_i (D w)_i),
+#   total energy:    Th = (rho E - phi rho) / rho = e + K, Gp = -((D_S p) / rho + D_S phi)
+#                    (w_i (D p)_i of the volume flux and the source -rhow dphi/dz of X)
+@kernel inbounds = true function EnergyCoeffKernel!(Th,Al,PN,RI,Gp,@Const(U),@Const(Geo),DWSS,RdCv,PhiFac,
+  ::Val{M},::Val{TOTAL}) where {M,TOTAL}
+  iz,ID = @index(Global, NTuple)
+  ND = @uniform @ndrange()[2]
+  if ID <= ND
+    FT = eltype(Th)
+    pL = MVector{M, FT}(undef)
+    @unroll for k = 1:M
+      Rho = U[k,iz,ID,1]
+      RhoE = U[k,iz,ID,5]
+      if TOTAL
+        X = RhoE - PhiFac * Rho * Geo[k,iz,ID]
+        pL[k] = RdCv * (X - FT(0.5) * (U[k,iz,ID,2]^2 + U[k,iz,ID,3]^2 + U[k,iz,ID,4]^2) / Rho)
+        Th[k,iz,ID] = X / Rho
+      else
+        pL[k] = RdCv * RhoE
+        Th[k,iz,ID] = RhoE / Rho
+      end
+      PN[k,iz,ID] = pL[k]
+      RI[k,iz,ID] = FT(1) / Rho
+      Al[k,iz,ID] = RdCv
+    end
+    if TOTAL
+      @unroll for k = 1:M
+        dp = zero(FT)
+        dphi = zero(FT)
+        @unroll for m = 1:M
+          dp = muladd(DWSS[k,m], pL[m], dp)
+          dphi = muladd(DWSS[k,m], Geo[m,iz,ID], dphi)
+        end
+        Gp[k,iz,ID] = -(dp / U[k,iz,ID,1] + dphi)
+      end
+    end
+  end
+end
+
+function FillEnergyCoeff!(Jac,U,Phys)
+  backend = get_backend(Jac.Th)
+  FT = eltype(Jac.Th)
+  M, nz, ND = size(Jac.Th)
+  KEnergyCoeffKernel! = EnergyCoeffKernel!(backend,(nz,max(1,min(div(256,nz),ND))))
+  KEnergyCoeffKernel!(Jac.Th,Jac.dpdRhoTh,Jac.PN,Jac.RI,Jac.Pi,U,Jac.Geo,Jac.DWSS,
+    FT(Phys.Rd)/FT(Phys.Cvd),Jac.NP ? FT(0) : FT(1),Val(M),Val(Jac.TE);ndrange=(nz,ND))
+end
+
+# JacTE = "Theta": coefficients of the rho theta Jacobian at rho theta = p0 / Rd (p / p0)^(1/gamma)
+# of the total energy state (p = Rd/cv (rho E - phi rho Phi - K)), Th = theta,
+# dpdRhoTh = gamma p / rho theta, no energy terms (PN = RI = Gp = 0), and the
+# change of variables TrA = rho theta / (gamma p), TrV = v of ldivHDGVerticalKernel!
+@kernel inbounds = true function ThetaFromEnergyKernel!(Th,Al,PN,RI,Gp,TrA,TrV,@Const(U),@Const(Geo),
+  RdCv,PhiFac,p0Rd,invp0,invGamma,Gamma)
+  i,iz,ID = @index(Global, NTuple)
+  ND = @uniform @ndrange()[3]
+  if ID <= ND
+    FT = eltype(Th)
+    Rho = U[i,iz,ID,1]
+    v1 = U[i,iz,ID,2] / Rho
+    v2 = U[i,iz,ID,3] / Rho
+    v3 = U[i,iz,ID,4] / Rho
+    p = RdCv * (U[i,iz,ID,5] - PhiFac * Rho * Geo[i,iz,ID] - FT(0.5) * Rho * (v1 * v1 + v2 * v2 + v3 * v3))
+    RhoTh = p0Rd * (p * invp0)^invGamma
+    Th[i,iz,ID] = RhoTh / Rho
+    Al[i,iz,ID] = Gamma * p / RhoTh
+    PN[i,iz,ID] = zero(FT)
+    RI[i,iz,ID] = zero(FT)
+    Gp[i,iz,ID] = zero(FT)
+    TrA[i,iz,ID] = RhoTh / (Gamma * p)
+    TrV[i,iz,ID,1] = v1
+    TrV[i,iz,ID,2] = v2
+    TrV[i,iz,ID,3] = v3
+  end
+end
+
+# JacTE = "ExactH": horizontal velocity v_h = v - n (n . v) with the vertical unit vector n
+@kernel inbounds = true function HorizontalVelocityKernel!(TrV,@Const(U),@Const(NV))
+  i,iz,ID = @index(Global, NTuple)
+  ND = @uniform @ndrange()[3]
+  if ID <= ND
+    Rho = U[i,iz,ID,1]
+    v1 = U[i,iz,ID,2] / Rho
+    v2 = U[i,iz,ID,3] / Rho
+    v3 = U[i,iz,ID,4] / Rho
+    vn = NV[1,i,iz,ID] * v1 + NV[2,i,iz,ID] * v2 + NV[3,i,iz,ID] * v3
+    TrV[i,iz,ID,1] = v1 - NV[1,i,iz,ID] * vn
+    TrV[i,iz,ID,2] = v2 - NV[2,i,iz,ID] * vn
+    TrV[i,iz,ID,3] = v3 - NV[3,i,iz,ID] * vn
+  end
+end
+
+function FillHorizontalVelocity!(Jac,U,Metric)
+  backend = get_backend(Jac.Th)
+  FT = eltype(Jac.Th)
+  M, nz, ND = size(Jac.Th)
+  if size(Jac.TrV) != (M, nz, ND, 3)
+    Jac.TrV = KernelAbstractions.zeros(backend, FT, M, nz, ND, 3)
+  end
+  NDG = max(1,min(div(256,M*nz),ND))
+  KHorizontalVelocityKernel! = HorizontalVelocityKernel!(backend,(M,nz,NDG))
+  KHorizontalVelocityKernel!(Jac.TrV,U,Metric.NVV; ndrange=(M,nz,ND))
+end
+
+function FillThetaFromEnergy!(Jac,U,Phys)
+  backend = get_backend(Jac.Th)
+  FT = eltype(Jac.Th)
+  M, nz, ND = size(Jac.Th)
+  if size(Jac.TrA) != size(Jac.Th)
+    Jac.TrA = KernelAbstractions.zeros(backend, FT, M, nz, ND)
+    Jac.TrV = KernelAbstractions.zeros(backend, FT, M, nz, ND, 3)
+  end
+  Jac.RdCv = FT(Phys.Rd) / FT(Phys.Cvd)
+  Gamma = FT(Phys.Gamma)
+  NDG = max(1,min(div(256,M*nz),ND))
+  KThetaFromEnergyKernel! = ThetaFromEnergyKernel!(backend,(M,nz,NDG))
+  KThetaFromEnergyKernel!(Jac.Th,Jac.dpdRhoTh,Jac.PN,Jac.RI,Jac.Pi,Jac.TrA,Jac.TrV,U,Jac.Geo,
+    Jac.RdCv,Jac.NP ? FT(0) : FT(1),FT(Phys.p0)/FT(Phys.Rd),FT(1)/FT(Phys.p0),FT(1)/Gamma,Gamma;
+    ndrange=(M,nz,ND))
 end

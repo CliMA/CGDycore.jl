@@ -172,7 +172,9 @@ function InitialConditions(backend,FTB,DG::FiniteElements.DGElement,Metric,Phys,
     @. w *= Rho
   end  
   KernelAbstractions.synchronize(backend)
-  if State == "Dry" || State == "Moist" || State == "ShallowWater"  
+  # DryInternalEnergy, DryTotalEnergy: rho theta, converted in Examples/DriverDG.jl
+  if State == "Dry" || State == "Moist" || State == "ShallowWater" || State == "DryInternalEnergy" ||
+    State == "DryTotalEnergy" || State == "DryTotalEnergyNoPhi"
     KRhoThFunCKernel! = RhoThFunCDGKernel!(backend, group)
     KRhoThFunCKernel!(Profile,RhoTh,time,Glob,X,ndrange=ndrange)
   elseif State == "DryTotalEnergy" || State == "MoistTotalEnergy"

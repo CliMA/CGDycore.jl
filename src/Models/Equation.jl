@@ -71,6 +71,23 @@ function (::DryDG)(Phys)
   return Pressure,dPresdRhoTh,dPresdRho,ExnerPressure
 end
 
+# Dry internal energy for DG: rho e = rho cv T without offset (the entropy conservative
+# fluxes take log means of T), p = Rd / Cvd rho e, dp / drho = 0
+struct DryInternalEnergyDG  <: State end
+
+function (::DryInternalEnergyDG)(Phys)
+  @inline function Pressure(RhoE)
+    return Phys.Rd / Phys.Cvd * RhoE
+  end
+  @inline function dPresdRhoE(RhoE)
+    return Phys.Rd / Phys.Cvd
+  end
+  @inline function dPresdRho()
+    return eltype(Phys.Rd)(0)
+  end
+  return Pressure,dPresdRhoE,dPresdRho
+end
+
 # Moist pressure law of Moist (CGSEM) for DG: pressure and temperature from rho, rho theta,
 # rho q_v and rho q_c; dPresdRhoTh with the dry kappa as in Moist
 struct MoistDG  <: State end
