@@ -43,6 +43,7 @@ NumTr = parsed_args["NumTr"]
 HorLimit = parsed_args["HorLimit"]
 Upwind = parsed_args["Upwind"]
 Damping = parsed_args["Damping"]
+DampEnergy = parsed_args["DampEnergy"]
 Relax = parsed_args["Relax"]
 RelaxH = parsed_args["RelaxH"]
 StrideDamp = parsed_args["StrideDamp"]
@@ -494,13 +495,14 @@ if Forcing
   else
     Model.Force = Sources.HeldSuarezDryForcing()(Param,Model.RhoPos,Model.uPos,Model.vPos,
       Model.wPos,Model.RhoThPos,Model.pAuxPos,Examples.VelocityC();
-      Energy=State == "DryInternalEnergy" ? 1 : State in ("DryTotalEnergy","DryTotalEnergyNoPhi") ? 2 : 0,Cv=FTB(Phys.Cvd))
+      Energy=State == "DryInternalEnergy" ? 1 : State in ("DryTotalEnergy","DryTotalEnergyNoPhi") ? 2 : 0,Cp=FTB(Phys.Cpd))
   end
 end  
 
 if Damping
   Damp = Sources.DampingW()(FTB(H),FTB(StrideDamp),FTB(Relax),
-    Val(Model.uPos),Val(Model.vPos),Val(Model.wPos),Examples.VelocityC(),Grid.Form;RelaxH=FTB(RelaxH))
+    Val(Model.uPos),Val(Model.vPos),Val(Model.wPos),Examples.VelocityC(),Grid.Form;RelaxH=FTB(RelaxH),
+    EnergyPos=DampEnergy && State in ("DryTotalEnergy","DryTotalEnergyNoPhi") ? 5 : 0,RhoPos=Model.RhoPos)
   Model.Damp = Damp
 end
 Model.GeoPotential = Sources.GeoPotentialDeep()(GPAuxPos,FTB(RadEarth),Grid.Form)

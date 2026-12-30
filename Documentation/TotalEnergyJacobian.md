@@ -108,9 +108,86 @@ Theta 30212254):
 
 Same trajectory as Theta, dE at round-off.
 
-## 6 Open
+## 6 Dry Held-Suarez: rho theta, rho e, rho E
 
-- Dry Held-Suarez with rho E and ExactH (crashed with Exact at day 0.3).
+Setup: Levante A100, DG nPanel 20, nz 13 uniform, H 30 km, OrdPoly 4/4,
+SSP-Knoth + HDG, Rayleigh damping of the radial momentum above 20 km
+(Relax 1e-3, RelaxH 0), averages of the zonal means over days 200-1000
+(scratchpad scripts hstest.jl, zmplot.jl, zmsym.jl).
+
+### 6.1 Forcing and sponge
+
+The relaxation of Held and Suarez dT/dt = -k_T (T - T_eq) belongs to a
+hydrostatic model, the heating is Q = -cp k_T (T - T_eq) at constant pressure:
+
+- rho theta: F = -rho theta k_T (T - T_eq) / T (unchanged, already consistent),
+- rho e, rho E: F = -rho cp k_T (T - T_eq) (was cv, too weak by gamma),
+- rho E: Rayleigh friction without frictional heating, F_E += v . F_v.
+
+The sponge damps only rho w; for rho E the damped kinetic energy is removed
+from rho E as well (`--DampEnergy=true`, default), rho theta and rho e need
+nothing.
+
+### 6.2 Time step
+
+dt 85: rho theta NaN at day 35 (30238456), rho E at day 61 (30238457), both
+sudden, without hyperviscosity. dt 70: stable for 100 and 1000 days.
+
+### 6.3 Comparison, dt 70, 1000 days
+
+| run | job | fluxes | result |
+|---|---|---|---|
+| rho theta | 30244082 | KennedyGruberGrav / RiemannLMARS | 1000 d |
+| rho e | 30269743 | EnergyEC / RiemannEnergyES | 1000 d |
+| rho E ExactH | 30244083 | TotalEnergyEC / RiemannLMARSTotal | 1000 d |
+| rho E JacTE=Theta | 30288674 | as above | NaN day 352 |
+| rho E NoPhi | 30288675 | as above, no phi in E | 1000 d |
+| rho E DampEnergy=false | 30300456 | as above | NaN day 260 |
+| rho E RiemannLMARSTotalPM | 30324790 | f_E = vM (rho E)_up + pM vM | NaN day 662 |
+
+Troposphere: all forms agree (T < 0.5 K, jets 30.4-31.4 m/s, eddy fluxes
+within 6 %). rms(rho theta - rho e) is at the noise level rms(NH - SH)
+(u 0.58 vs 0.47-0.77 m/s, EKE 4.7 vs 4.5).
+
+Equatorial upper layer (|lat| < 10, mean):
+
+| z km | rho theta u/T/EKE | rho e u/T/EKE | rho E u/T/EKE | rho E PM u/T/EKE |
+|---|---|---|---|---|
+| 23.1 | 0.7/196.2/40 | 0.4/196.3/45 | 2.4/197.3/33 | -3.1/196.4/42 |
+| 25.4 | -4.2/195.3/101 | -2.9/195.3/108 | 4.3/196.6/30 | -13.3/195.7/51 |
+| 27.7 | -4.8/194.9/79 | -7.4/195.0/103 | 7.1/195.5/39 | -5.2/196.4/74 |
+
+(PM averaged over days 200-661 only.) rho E has westerlies, a warm anomaly
+of 1.0-1.3 K at 23-26 km and a third of the eddy kinetic energy. Not the
+cause: internal variability (rho theta and rho e agree), the Jacobian (Theta),
+phi in E (NoPhi identical to rho E, rms du 0.73 = noise), the sponge energy
+term (DampEnergy=false, EKE 25-32).
+
+### 6.4 Interface flux
+
+CGDycore TotalEnergyEC + RiemannLMARSTotal is the TrixiAtmo formulation
+(flux_ranocha, flux_nonconservative_isothermal, FluxLMARS with
+f_E = vM (rho E + p_up)_up). The momentum flux does the pressure work with pM,
+the energy flux with p_up; the difference (p_up - pM) vM =
+vM (+-1/2 [[p]] + 1/2 cS rho [[v_n]]) goes into the internal energy. With the
+pressure work pM vM (`--InterfaceFluxDG=RiemannLMARSTotalPM`) the warm anomaly
+disappears and the EKE rises to 50-74, about half way to rho theta / rho e.
+
+`--InterfaceFluxDG=RiemannTotalEnergyES` is RiemannEnergyES in total energy
+form: f_rho = {{rho}}_log vM, v and e upwinded with f_rho and
+
+    f_E = f_rho (e^ - 1/2 sign(f_rho) [[e]] + 1/2 |v_up|^2 - 1/4 |[[v]]|^2 + {{phi}}) + pM vM,
+
+the left/right internal energy fluxes of RiemannEnergyES plus the kinetic
+energy implied by the momentum and mass fluxes (the frictional heating dK is
+the term -1/4 |[[v]]|^2). Runs: RiemannTotalEnergyES dt 70 (30356882),
+RiemannLMARSTotalPM dt 60 (30356767).
+
+## 7 Open
+
+- Results of RiemannTotalEnergyES and of PM at dt 60.
+- The rho E runs other than ExactH/NoPhi break down suddenly at dt 70
+  (day 260-662), each with T 182 K at 16 km near the equator just before.
 - Strong surface jet in the stretched-grid runs (|v|max 64 m/s at the lowest
   node, 67.5 N at day 12) for all energy forms, to be checked.
 - Moist total energy.

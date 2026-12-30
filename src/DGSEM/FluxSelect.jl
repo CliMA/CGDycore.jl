@@ -86,8 +86,8 @@ function SetFluxesConservative!(Model,FT,FluxDG,DensityMeanDG,InterfaceFluxDG,Pa
   (Energy == (FluxDG == "EnergyEC") && Energy == (InterfaceFluxDG == "RiemannEnergyES")) ||
     error("State $(Model.State): FluxDG = EnergyEC and InterfaceFluxDG = RiemannEnergyES go only with State DryInternalEnergy")
   Total = TotalEnergyDG(Model)
-  (Total == (FluxDG == "TotalEnergyEC") && Total == (InterfaceFluxDG == "RiemannLMARSTotal")) ||
-    error("State $(Model.State): FluxDG = TotalEnergyEC and InterfaceFluxDG = RiemannLMARSTotal go only with State DryTotalEnergy")
+  (Total == (FluxDG == "TotalEnergyEC") && Total == (InterfaceFluxDG in ("RiemannLMARSTotal","RiemannLMARSTotalPM","RiemannTotalEnergyES"))) ||
+    error("State $(Model.State): FluxDG = TotalEnergyEC and InterfaceFluxDG = RiemannLMARSTotal(PM) or RiemannTotalEnergyES go only with State DryTotalEnergy")
 
   if FluxDG == "EnergyEC"
     FluxAverage = EnergyEC()(Val(pAuxPos),Val(GPAuxPos),FT(Phys.Cvd),FT(Phys.Rd))
@@ -124,6 +124,12 @@ function SetFluxesConservative!(Model,FT,FluxDG,DensityMeanDG,InterfaceFluxDG,Pa
   elseif InterfaceFluxDG == "RiemannLMARSTotal"
     Model.RiemannSolver = TwoSided(RiemannLMARSTotal()(Val(RhoPos),Val(uPos),Val(vPos),Val(wPos),
       Val(RhoThPos),Val(1),FT(cS)))
+  elseif InterfaceFluxDG == "RiemannLMARSTotalPM"
+    Model.RiemannSolver = TwoSided(RiemannLMARSTotal()(Val(RhoPos),Val(uPos),Val(vPos),Val(wPos),
+      Val(RhoThPos),Val(1),FT(cS),Val(true)))
+  elseif InterfaceFluxDG == "RiemannTotalEnergyES"
+    Model.RiemannSolver = TwoSided(RiemannTotalEnergyES()(Val(RhoPos),Val(uPos),Val(vPos),Val(wPos),
+      Val(RhoThPos),Val(1),Val(GPAuxPos),FT(cS),FT(Phys.Cvd),FT(Phys.Rd),Val(NoPhiDG(Model))))
   elseif InterfaceFluxDG == "RiemannEnergyES"
     Model.RiemannSolver = RiemannEnergyES()(Val(RhoPos),Val(uPos),Val(vPos),Val(wPos),
       Val(RhoThPos),Val(1),FT(cS),FT(Phys.Cvd),FT(Phys.Rd))

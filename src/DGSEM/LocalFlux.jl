@@ -422,10 +422,12 @@ end
 
 # LMARS for the total energy rho E (TotalEnergyEC, TrixiAtmo lmars_flux): the upwind state
 # transported with vM, the energy flux with the upwind pressure, f_rhoE = vM (rho E + p)_up
+# PMWORK (InterfaceFluxDG = RiemannLMARSTotalPM): the pressure work with the interface pressure
+# of the momentum flux, f_rhoE = vM (rho E)_up + pM vM
 Base.@kwdef struct RiemannLMARSTotal <: RiemannSolver end
 
 function (::RiemannLMARSTotal)(::Val{RhoPos},::Val{uPos},::Val{vPos},::Val{wPos},
-  ::Val{EPos},::Val{pPos},cS) where{RhoPos,uPos,vPos,wPos,EPos,pPos}
+  ::Val{EPos},::Val{pPos},cS,::Val{PMWORK}=Val(false)) where{RhoPos,uPos,vPos,wPos,EPos,pPos,PMWORK}
   @inline function RiemannByLMARSTotal!(F,VLL,VRR,AuxL,AuxR,n1,n2,n3)
     FT = eltype(F)
     pLL = AuxL[pPos]
@@ -440,9 +442,64 @@ function (::RiemannLMARSTotal)(::Val{RhoPos},::Val{uPos},::Val{vPos},::Val{wPos}
     F[uPos] = vM * ifelse(up, VLL[uPos], VRR[uPos]) + n1 * pM
     F[vPos] = vM * ifelse(up, VLL[vPos], VRR[vPos]) + n2 * pM
     F[wPos] = vM * ifelse(up, VLL[wPos], VRR[wPos]) + n3 * pM
-    F[EPos] = vM * ifelse(up, VLL[EPos] + pLL, VRR[EPos] + pRR)
+    if PMWORK
+      F[EPos] = vM * (ifelse(up, VLL[EPos], VRR[EPos]) + pM)
+    else
+      F[EPos] = vM * ifelse(up, VLL[EPos] + pLL, VRR[EPos] + pRR)
+    end
   end
   return RiemannByLMARSTotal!
+end
+
+# Entropy stable interface flux for the total energy rho E (TotalEnergyEC), RiemannEnergyES in
+# total energy form: f_rho = {{rho}}_log vM, v and e upwinded with f_rho, the internal energy
+# flux of RiemannEnergyES plus the kinetic energy implied by the momentum and mass fluxes of
+# both sides gives the single flux
+#   f_rhoE = f_rho (e^ - 1/2 sign(f_rho) [[e]] + 1/2 |v_up|^2 - 1/4 |[[v]]|^2 + {{phi}}) + pM vM,
+# e^ = cv / {{1/T}}_log, e = cv p / (Rd rho), without {{phi}} for NOPHI (DryTotalEnergyNoPhi);
+# the frictional heating dK of RiemannEnergyES is the term -1/4 |[[v]]|^2
+Base.@kwdef struct RiemannTotalEnergyES <: RiemannSolver end
+
+function (::RiemannTotalEnergyES)(::Val{RhoPos},::Val{uPos},::Val{vPos},::Val{wPos},
+  ::Val{EPos},::Val{pPos},::Val{GPPos},cS,Cv,Rd,::Val{NOPHI}) where{RhoPos,uPos,vPos,wPos,EPos,pPos,GPPos,NOPHI}
+  @inline function RiemannByTotalEnergyES!(F,VLL,VRR,AuxL,AuxR,n1,n2,n3)
+    FT = eltype(F)
+    RhoL = VLL[RhoPos]
+    RhoR = VRR[RhoPos]
+    pL = AuxL[pPos]
+    pR = AuxR[pPos]
+    uL = VLL[uPos] / RhoL
+    vL = VLL[vPos] / RhoL
+    wL = VLL[wPos] / RhoL
+    uR = VRR[uPos] / RhoR
+    vR = VRR[vPos] / RhoR
+    wR = VRR[wPos] / RhoR
+    eL = Cv / Rd * pL / RhoL
+    eR = Cv / Rd * pR / RhoR
+    RhoM = FT(0.5) * (RhoL + RhoR)
+    vLL = uL * n1 + vL * n2 + wL * n3
+    vRR = uR * n1 + vR * n2 + wR * n3
+    pM = FT(0.5) * (pL + pR) - FT(0.5) * cS * RhoM * (vRR - vLL)
+    vM = FT(0.5) * (vRR + vLL) - FT(1.0) /(FT(2.0) * cS) * (pR - pL) / RhoM
+    fRho = ln_mean(RhoL, RhoR) * vM
+    up = fRho > FT(0)
+    hs = ifelse(up, FT(0.5), FT(-0.5))
+    du = uR - uL
+    dv = vR - vL
+    dw = wR - wL
+    uUp = ifelse(up, uL, uR)
+    vUp = ifelse(up, vL, vR)
+    wUp = ifelse(up, wL, wR)
+    eHat = Cv / ln_mean(Cv / eL, Cv / eR) - hs * (eR - eL)
+    KHat = FT(0.5) * (uUp * uUp + vUp * vUp + wUp * wUp) - FT(0.25) * (du * du + dv * dv + dw * dw)
+    PhiHat = NOPHI ? zero(FT) : FT(0.5) * (AuxL[GPPos] + AuxR[GPPos])
+    F[RhoPos] = fRho
+    F[uPos] = fRho * uUp + n1 * pM
+    F[vPos] = fRho * vUp + n2 * pM
+    F[wPos] = fRho * wUp + n3 * pM
+    F[EPos] = fRho * (eHat + KHat + PhiHat) + pM * vM
+  end
+  return RiemannByTotalEnergyES!
 end
 
 # Interface flux for the internal energy rho e = rho cv T (EnergyEC), two-sided: vM and pM of

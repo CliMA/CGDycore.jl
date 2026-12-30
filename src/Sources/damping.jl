@@ -8,8 +8,11 @@ Base.@kwdef struct DampingW <: DampingValue end
 @inline PosVal(P::Integer) = P
 
 # RelaxH [1/s]: optional sponge for the horizontal wind with the same vertical profile
+# EnergyPos > 0 (total energy rho E at EnergyPos, conservative momentum): the damped kinetic
+# energy is removed from rho E, no heating as for rho theta
 function (::DampingW)(H,StrideDamp,Relax,uPosV,vPosV,wPosV,
-  ::Union{Examples.VelocityC,Examples.VelocityS},::Grids.CartesianGrid;RelaxH=zero(Relax))
+  ::Union{Examples.VelocityC,Examples.VelocityS},::Grids.CartesianGrid;RelaxH=zero(Relax),
+  EnergyPos=0,RhoPos=1)
   uPos = PosVal(uPosV)
   vPos = PosVal(vPosV)
   wPos = PosVal(wPosV)
@@ -17,10 +20,19 @@ function (::DampingW)(H,StrideDamp,Relax,uPosV,vPosV,wPosV,
     FT = eltype(z)
     if z>=H-StrideDamp
       Prof = sin(FT(0.5) * pi * (FT(1) - (H - z)/StrideDamp))^2
-      F[wPos] += -Relax * Prof * U[wPos]
+      Fw = -Relax * Prof * U[wPos]
+      F[wPos] += Fw
+      if EnergyPos > 0
+        F[EnergyPos] += Fw * U[wPos] / U[RhoPos]
+      end
       if RelaxH > 0
-        F[uPos] += -RelaxH * Prof * U[uPos]
-        F[vPos] += -RelaxH * Prof * U[vPos]
+        Fu = -RelaxH * Prof * U[uPos]
+        Fv = -RelaxH * Prof * U[vPos]
+        F[uPos] += Fu
+        F[vPos] += Fv
+        if EnergyPos > 0
+          F[EnergyPos] += (Fu * U[uPos] + Fv * U[vPos]) / U[RhoPos]
+        end
       end
     end
   end
@@ -47,7 +59,7 @@ function (::DampingW)(H,StrideDamp,Relax,uPosV,vPosV,wPosV,::Examples.VelocityS,
 end
 
 function (::DampingW)(H,StrideDamp,Relax,uPosV,vPosV,wPosV,::Examples.VelocityC,::Grids.SphericalGrid;
-  RelaxH=zero(Relax))
+  RelaxH=zero(Relax),EnergyPos=0,RhoPos=1)
   uPos = PosVal(uPosV)
   vPos = PosVal(vPosV)
   wPos = PosVal(wPosV)
@@ -84,6 +96,9 @@ function (::DampingW)(H,StrideDamp,Relax,uPosV,vPosV,wPosV,::Examples.VelocityC,
       F[uPos] += FuC
       F[vPos] += FvC
       F[wPos] += FwC
+      if EnergyPos > 0
+        F[EnergyPos] += (FuC * uC + FvC * vC + FwC * wC) / U[RhoPos]
+      end
     end
   end
   return Damping

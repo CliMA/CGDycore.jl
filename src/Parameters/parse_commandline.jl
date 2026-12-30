@@ -235,6 +235,10 @@ function parse_commandline()
     help = "Rayleigh damping"
     arg_type = Bool
     default = false
+    "--DampEnergy"
+    help = "Total energy: remove the kinetic energy of the Rayleigh damping from rho E (false: the damping heats)"
+    arg_type = Bool
+    default = true
 
     "--Geos"
     help = "Rayleigh damping with geostrphic wind"

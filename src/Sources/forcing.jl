@@ -106,11 +106,13 @@ function (::HeldSuarezDryForcing)(Param,RhoPos,uPos,vPos,wPos,ThPos,pPos,::Examp
   return Force
 end
 
-# Energy = 0: rho theta, 1: internal energy rho e = rho cv T (relaxation rho cv dT/dt),
-# 2: total energy rho E (relaxation and the kinetic energy of the Rayleigh friction, no
-# frictional heating as for rho theta)
+# The relaxation of Held and Suarez (1994) dT/dt = -k_T (T - T_eq) is the temperature equation
+# of a hydrostatic model, the heating per mass Q = -cp k_T (T - T_eq) at constant pressure:
+# Energy = 0: rho theta, F = rho theta Q / (cp T) = -rho theta k_T (T - T_eq) / T,
+# 1: internal energy rho e, F = rho Q, 2: total energy rho E, F = rho Q and the kinetic energy
+# of the Rayleigh friction (no frictional heating, as for rho theta); Cp = cp for Energy > 0
 function (::HeldSuarezDryForcing)(Param,RhoPos,uPos,vPos,wPos,ThPos,pPos,::Examples.VelocityC;
-  Energy=0,Cv=0.0)
+  Energy=0,Cp=0.0)
   @inline function Force(F,U,Aux,xS)
     FT = eltype(U)
     p = Aux[pPos]
@@ -157,7 +159,7 @@ function (::HeldSuarezDryForcing)(Param,RhoPos,uPos,vPos,wPos,ThPos,pPos,::Examp
     if Energy == 0
       F[ThPos]  += - U[ThPos] / T * DeltaT
     else
-      F[ThPos]  += - U[RhoPos] * FT(Cv) * DeltaT
+      F[ThPos]  += - U[RhoPos] * FT(Cp) * DeltaT
     end
   end
   return Force
