@@ -48,7 +48,7 @@ function SetFluxes!(Model,Discretization,FT,FluxDG,DensityMeanDG,InterfaceFluxDG
     FluxDGDef, InterfaceFluxDGDef = "EnergyEC", "RiemannEnergyES"
   elseif TotalEnergyDG(Model)
     ModelType == "Conservative" || error("State $(Model.State) needs ModelType Conservative")
-    FluxDGDef, InterfaceFluxDGDef = "TotalEnergyEC", "RiemannLMARSTotal"
+    FluxDGDef, InterfaceFluxDGDef = "TotalEnergyEC", "RiemannLMARSTotalPM"
   end
   FluxDG = FluxDG == "Default" ? FluxDGDef : FluxDG
   InterfaceFluxDG = InterfaceFluxDG == "Default" ? InterfaceFluxDGDef : InterfaceFluxDG

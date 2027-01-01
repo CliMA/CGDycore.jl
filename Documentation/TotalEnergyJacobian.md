@@ -2,7 +2,8 @@
 
 State `DryTotalEnergy` of the conservative DGSEM: rho, rho v, rho E with
 rho E = rho e + 1/2 rho |v|^2 + rho phi, the fluxes TotalEnergyEC (volume) and
-RiemannLMARSTotal (interface), time integration HEVI Rosenbrock-W (SSP-Knoth)
+RiemannLMARSTotalPM (interface, default since 2026-12-31, section 6.4),
+time integration HEVI Rosenbrock-W (SSP-Knoth)
 with the vertical HDG solver (`src/DGSEM/JacHDG.jl`). Option `--JacTE`.
 
 ## 1 Problem
@@ -172,6 +173,22 @@ the energy flux with p_up; the difference (p_up - pM) vM =
 vM (+-1/2 [[p]] + 1/2 cS rho [[v_n]]) goes into the internal energy. With the
 pressure work pM vM (`--InterfaceFluxDG=RiemannLMARSTotalPM`) the warm anomaly
 disappears and the EKE rises to 50-74, about half way to rho theta / rho e.
+PM breaks down at dt 70 (day 662) but runs 1000 days at dt 60 (30356767,
+10:59 h, dE -0.0204):
+
+| z km | rho theta u/T/EKE | rho E PM dt 60 u/T/EKE |
+|---|---|---|
+| 23.1 | 0.7/196.2/40 | 1.1/196.6/42 |
+| 24.2 | -0.4/195.5/59 | 2.5/195.9/43 |
+| 25.4 | -4.2/195.3/101 | 1.5/195.5/64 |
+| 26.5 | -4.2/195.5/77 | -0.9/195.0/73 |
+| 27.7 | -4.8/194.9/79 | -3.8/194.5/80 |
+
+rms(PM dt 60 - rho theta) over the zonal mean: u 0.94 m/s, T 0.21 K, EKE 5.6
+(rho E default: 1.99, -, 9.0); noise rms(NH - SH) u 0.41, EKE 3.6. The warm
+anomaly is gone (for wind and EKE see 6.5: rho theta at dt 60 differs from
+dt 70 by as much).
+RiemannLMARSTotalPM is therefore the default interface flux for rho E.
 
 `--InterfaceFluxDG=RiemannTotalEnergyES` is RiemannEnergyES in total energy
 form: f_rho = {{rho}}_log vM, v and e upwinded with f_rho and
@@ -180,12 +197,61 @@ form: f_rho = {{rho}}_log vM, v and e upwinded with f_rho and
 
 the left/right internal energy fluxes of RiemannEnergyES plus the kinetic
 energy implied by the momentum and mass fluxes (the frictional heating dK is
-the term -1/4 |[[v]]|^2). Runs: RiemannTotalEnergyES dt 70 (30356882),
-RiemannLMARSTotalPM dt 60 (30356767).
+the term -1/4 |[[v]]|^2). At dt 70 (30356882) it breaks down suddenly at day
+75 (day 74: dE -0.0181, Ekin 5.40, max|w| 57 m/s), with Tmin 181-182 K at the
+top level (27.7-28.8 km) on the equator just before, earlier than all LMARS
+variants.
+
+### 6.5 dt 60: rho theta and RiemannTotalEnergyES
+
+Both run 1000 days: rho theta 30377962 (10:08 h), RiemannTotalEnergyES
+30377963 (11:03 h, dE -0.0206, dmass 6e-16).
+
+| z km | rho theta dt 70 | rho theta dt 60 | rho E PM dt 60 | rho E ES dt 60 | rho E default dt 70 |
+|---|---|---|---|---|---|
+| 23.1 | 0.7/196.2/40 | 2.3/196.0/28 | 1.1/196.6/42 | 2.9/197.0/37 | 2.4/197.3/33 |
+| 24.2 | -0.4/195.5/59 | 1.6/195.5/31 | 2.5/195.9/43 | 4.5/196.3/31 | 3.3/196.8/31 |
+| 25.4 | -4.2/195.3/101 | 0.4/195.0/47 | 1.5/195.5/64 | 4.3/195.9/34 | 4.3/196.6/30 |
+| 27.7 | -4.8/194.9/79 | -6.6/193.9/106 | -3.8/194.5/80 | 2.0/194.5/45 | 7.1/195.5/39 |
+
+(u/T/EKE, mean over |lat| < 10.) rms of the zonal-mean difference:
+
+| pair | u | T | EKE |
+|---|---|---|---|
+| rho theta dt 60 - dt 70 | 1.13 | 0.26 | 6.9 |
+| PM dt 60 - rho theta dt 60 | 0.96 | 0.23 | 6.3 |
+| rho e - rho theta dt 60 | 1.17 | 0.29 | 7.3 |
+| ES dt 60 - rho theta dt 60 | 1.61 | 0.35 | 8.8 |
+| default dt 70 - rho theta dt 60 | 2.07 | 0.38 | 8.2 |
+
+rho theta itself moves by as much between dt 70 and dt 60 as PM does from
+rho theta: at dt 60 it has the westerlies and the low EKE at 22-25 km that
+were taken as the rho E signature. The wind and EKE of this layer (a slow,
+QBO-like oscillation) are not converged in 800 days and do not separate the
+forms. The robust signal is the temperature at 23-26 km relative to rho
+theta (both dt): default +1.1-1.3 K, ES +0.6-0.9 K, PM +0.2-0.5 K, rho e
++0.0-0.2 K. ES runs at dt 60 but, although it has the pressure work pM vM,
+stays close to the default in temperature; the reason (log-mean mass flux,
+upwinding of e) is open.
+
+Where rho theta dt 60 and dt 70 differ (mean of dt 60 - dt 70 in boxes, both
+hemispheres folded): below 18 km at most 0.7 m/s, 0.3 K, 4 m2/s2, below the
+hemispheric asymmetry of the runs (up to 2 m/s). Over the equator (|lat| < 20)
+dt 60 has westerlies at 20-26 km (+3 to +6 m/s, max +9 at 20.8 km) and
+easterlies above 28.5 km (-3.5), EKE -19 to -33 at 20-26 km and +11 to +18
+above, T +0.3-0.4 K at 15-23 km and -1.0 K at 26-28.5 km, in thermal wind
+balance with the shear: the two runs average different phases of the slow
+equatorial oscillation. The noise estimate rms(NH - SH) does not see this,
+the band |lat| < 10 is its own mirror and the oscillation is symmetric
+(asymmetry 0.01 K, 0.1-0.4 m/s there). The rho E default is 1.6 K warmer than
+rho theta dt 60 at 23-26 km, where the rho theta phase shift changes T by
+only -0.2 K; this warm anomaly is the one difference larger than the spread
+of rho theta. RiemannLMARSTotalPM stays the default as the flux with the
+smallest warm anomaly.
 
 ## 7 Open
 
-- Results of RiemannTotalEnergyES and of PM at dt 60.
+- The equatorial layer 21-28 km is not converged in 800-day means (6.5).
 - The rho E runs other than ExactH/NoPhi break down suddenly at dt 70
   (day 260-662), each with T 182 K at 16 km near the equator just before.
 - Strong surface jet in the stretched-grid runs (|v|max 64 m/s at the lowest

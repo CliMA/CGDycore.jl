@@ -460,7 +460,7 @@ elseif State == "Moist"
   Model.dPresdRho = dPresdRho
 elseif State in ("DryInternalEnergy","DryTotalEnergy","DryTotalEnergyNoPhi")
   # rho e = rho cv T at position 5 (internal energy fluxes EnergyEC and RiemannEnergyES) or
-  # rho E = rho e + 1/2 rho |v|^2 + rho phi (TotalEnergyEC and RiemannLMARSTotal, the pressure
+  # rho E = rho e + 1/2 rho |v|^2 + rho phi (TotalEnergyEC and RiemannLMARSTotalPM, the pressure
   # from rho E in DGSEM.PressureExner!)
   ModelType == "Conservative" || error("State $State needs ModelType Conservative")
   Pressure, dPresdRhoTh, dPresdRho = Models.DryInternalEnergyDG()(Phys)
